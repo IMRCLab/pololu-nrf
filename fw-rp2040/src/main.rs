@@ -5,6 +5,7 @@ use core::fmt::Write as _;
 
 use embassy_rp::bind_interrupts;
 use embassy_rp::dma;
+use embassy_rp::flash::Flash;
 use embassy_rp::gpio::{Level, Output};
 use embassy_rp::peripherals::DMA_CH0;
 use embassy_time::{Duration, Ticker, Timer};
@@ -26,6 +27,7 @@ mod board {
     pub mod motor;
     pub mod yellow_led;
 }
+mod flash_disk;
 mod usb_msc;
 
 use crate::board::{
@@ -120,7 +122,10 @@ async fn main(spawner: embassy_executor::Spawner) {
 
     let led = YellowLed::new(p.PIN_25);
     spawner.spawn(led_blink_task(led).unwrap());
-    usb_msc::init(spawner, p.USB).await;
+    let mut disk = flash_disk::FlashDisk::new(Flash::new_blocking(p.FLASH));
+    // Without a filesystem the drive still shows up, the host just offers to format it
+    let _ = flash_disk::format_if_unformatted(&mut disk).await;
+    usb_msc::init(spawner, p.USB, disk);
 
     let mut display = Display::new(p.SPI0, p.PIN_2, p.PIN_3, p.PIN_0, p.PIN_1, p.DMA_CH0, Irqs)
         .await
