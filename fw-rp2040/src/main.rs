@@ -26,6 +26,8 @@ mod board {
     pub mod motor;
     pub mod yellow_led;
 }
+mod usb_msc;
+
 use crate::board::{
     battery::Battery, display::Display, encoder, motor::init_motors, yellow_led::YellowLed,
 };
@@ -118,6 +120,7 @@ async fn main(spawner: embassy_executor::Spawner) {
 
     let led = YellowLed::new(p.PIN_25);
     spawner.spawn(led_blink_task(led).unwrap());
+    usb_msc::init(spawner, p.USB).await;
 
     let mut display = Display::new(p.SPI0, p.PIN_2, p.PIN_3, p.PIN_0, p.PIN_1, p.DMA_CH0, Irqs)
         .await
