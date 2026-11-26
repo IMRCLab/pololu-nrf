@@ -116,16 +116,34 @@ fn draw_status(display: &mut Display, battery_millivolts: u32, (left, right): (i
     }
 }
 
+/// How long to wait at boot for a USB host. A host configures the device well
+/// within this (typically a few hundred ms); without one, the robot starts
+/// after this delay.
+const HOST_TIMEOUT: Duration = Duration::from_secs(1);
+
 #[embassy_executor::main]
 async fn main(spawner: embassy_executor::Spawner) {
     let p = embassy_rp::init(Default::default());
 
-    let led = YellowLed::new(p.PIN_25);
-    spawner.spawn(led_blink_task(led).unwrap());
+    let mut led = YellowLed::new(p.PIN_25);
+
     let mut disk = flash_disk::FlashDisk::new(Flash::new_blocking(p.FLASH));
     // Without a filesystem the drive still shows up, the host just offers to format it
     let _ = flash_disk::format_if_unformatted(&mut disk).await;
-    usb_msc::init(spawner, p.USB, disk);
+    let _disk = usb_msc::init(spawner, p.USB, disk);
+
+    // The mode is chosen once at boot. Changing it takes a reset.
+    if usb_msc::host_connected(HOST_TIMEOUT).await {
+        // Drive mode: the host owns the drive, the robot does nothing else
+        usb_msc::enable_drive();
+        led.on();
+        // Keep `led` (dropping it releases the pin, turning the LED off)
+        core::future::pending::<()>().await;
+    }
+
+    // Robot mode: the firmware owns the drive. The host sees the drive
+    // without a medium if the cable is plugged in later.
+    spawner.spawn(led_blink_task(led).unwrap());
 
     let mut display = Display::new(p.SPI0, p.PIN_2, p.PIN_3, p.PIN_0, p.PIN_1, p.DMA_CH0, Irqs)
         .await
