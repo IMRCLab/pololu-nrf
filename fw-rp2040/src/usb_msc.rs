@@ -1,9 +1,9 @@
 //! USB drive (mass storage) backed by the flash drive
 //!
 //! USB starts at boot, but the drive is only offered to the host once
-//! [`enable_drive`] is called (drive mode). Until then, and for good in robot
-//! mode, the host sees the drive without a medium, so the host and the
-//! firmware never use the filesystem at the same time.
+//! [`enable_drive`] is called (drive mode). Otherwise (robot mode) the host
+//! sees the drive without a medium, so the host and the firmware never use the
+//! filesystem at the same time.
 
 use core::sync::atomic::{AtomicBool, Ordering};
 
@@ -15,7 +15,7 @@ use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::mutex::Mutex;
 use embassy_sync::signal::Signal;
 use embassy_time::{Duration, with_timeout};
-use embassy_usb::{Builder, Handler, UsbDevice};
+use embassy_usb::{Builder, UsbDevice};
 use static_cell::{ConstStaticCell, StaticCell};
 use usb_classes::bot::{self, BlockDevice, BotBuffer, Inquiry};
 use usb_classes::msc::MscClass;
@@ -44,9 +44,6 @@ const IDLE_FLUSH: Duration = Duration::from_millis(200);
 /// Signaled after every write from the host
 static WRITTEN: Signal<CriticalSectionRawMutex, ()> = Signal::new();
 
-/// Signaled when a host has configured the device
-static CONFIGURED: Signal<CriticalSectionRawMutex, ()> = Signal::new();
-
 /// The host may use the drive
 static DRIVE_ENABLED: AtomicBool = AtomicBool::new(false);
 
@@ -74,7 +71,6 @@ pub fn init(spawner: Spawner, usb: Peri<'static, USB>, disk: FlashDisk) -> &'sta
     static BOS_DESC: StaticCell<[u8; 256]> = StaticCell::new();
     static CONTROL_BUF: StaticCell<[u8; 64]> = StaticCell::new();
     static MSC: StaticCell<MscClass> = StaticCell::new();
-    static HOST_DETECT: StaticCell<HostDetect> = StaticCell::new();
     static BOT_BUF: ConstStaticCell<BotBuffer> = ConstStaticCell::new(BotBuffer::new());
 
     let mut builder = Builder::new(
@@ -88,18 +84,11 @@ pub fn init(spawner: Spawner, usb: Peri<'static, USB>, disk: FlashDisk) -> &'sta
 
     let (msc, ep_out, ep_in) = MscClass::new(&mut builder, MAX_PACKET);
     builder.handler(MSC.init(msc));
-    builder.handler(HOST_DETECT.init(HostDetect));
 
     spawner.spawn(usb_task(builder.build()).unwrap());
     spawner.spawn(msc_task(UsbDisk(disk), ep_in, ep_out, BOT_BUF.take()).unwrap());
     spawner.spawn(idle_flush_task(disk).unwrap());
     disk
-}
-
-/// Waits up to `timeout` for a USB host to configure the device. Returns
-/// whether one did.
-pub async fn host_connected(timeout: Duration) -> bool {
-    with_timeout(timeout, CONFIGURED.wait()).await.is_ok()
 }
 
 /// Offers the drive to the host (drive mode). The firmware must not use the
@@ -110,17 +99,6 @@ pub fn enable_drive() {
 
 fn drive_enabled() -> bool {
     DRIVE_ENABLED.load(Ordering::Acquire)
-}
-
-/// Reports when the host has configured the device
-struct HostDetect;
-
-impl Handler for HostDetect {
-    fn configured(&mut self, configured: bool) {
-        if configured {
-            CONFIGURED.signal(());
-        }
-    }
 }
 
 /// Runs the USB stack (enumeration, control requests). Must run forever.

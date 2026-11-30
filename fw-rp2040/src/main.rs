@@ -116,24 +116,21 @@ fn draw_status(display: &mut Display, battery_millivolts: u32, (left, right): (i
     }
 }
 
-/// How long to wait at boot for a USB host. A host configures the device well
-/// within this (typically a few hundred ms); without one, the robot starts
-/// after this delay.
-const HOST_TIMEOUT: Duration = Duration::from_secs(1);
-
 #[embassy_executor::main]
 async fn main(spawner: embassy_executor::Spawner) {
     let p = embassy_rp::init(Default::default());
 
     let mut led = YellowLed::new(p.PIN_25);
+    let mut battery = Battery::new(p.ADC, p.PIN_26);
 
     let mut disk = flash_disk::FlashDisk::new(Flash::new_blocking(p.FLASH));
     // Without a filesystem the drive still shows up, the host just offers to format it
     let _ = flash_disk::format_if_unformatted(&mut disk).await;
     let _disk = usb_msc::init(spawner, p.USB, disk);
 
-    // The mode is chosen once at boot. Changing it takes a reset.
-    if usb_msc::host_connected(HOST_TIMEOUT).await {
+    // The mode is chosen once at boot from the power switch. Running with
+    // battery power off means USB powers the robot. Changing it takes a reset.
+    if !battery.power_on() {
         // Drive mode: the host owns the drive, the robot does nothing else
         usb_msc::enable_drive();
         led.on();
@@ -142,7 +139,7 @@ async fn main(spawner: embassy_executor::Spawner) {
     }
 
     // Robot mode: the firmware owns the drive. The host sees the drive
-    // without a medium if the cable is plugged in later.
+    // without a medium if the cable is plugged in.
     spawner.spawn(led_blink_task(led).unwrap());
 
     let mut display = Display::new(p.SPI0, p.PIN_2, p.PIN_3, p.PIN_0, p.PIN_1, p.DMA_CH0, Irqs)
@@ -158,7 +155,6 @@ async fn main(spawner: embassy_executor::Spawner) {
         .unwrap();
     display.flush().await.unwrap();
 
-    let mut battery = Battery::new(p.ADC, p.PIN_26);
     let encoders = encoder::Encoders::new(p.PIO0, p.PIN_12, p.PIN_13, p.PIN_8, p.PIN_9);
 
     let direction_left = Output::new(p.PIN_11, Level::Low);
