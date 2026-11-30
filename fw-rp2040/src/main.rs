@@ -164,7 +164,7 @@ async fn main(spawner: embassy_executor::Spawner) {
     let mut tick: u64 = 0;
     loop {
         ticker.next().await;
-        if tick % (DISPLAY_PERIOD_MS / LOOP_PERIOD_MS) == 0 {
+        if tick.is_multiple_of(DISPLAY_PERIOD_MS / LOOP_PERIOD_MS) {
             draw_status(&mut display, battery.millivolts(), encoders.counts());
             // 1 KiB at 20 MHz SPI: roughly 0.5 ms, the ticker catches up afterwards
             let _ = display.flush().await;
