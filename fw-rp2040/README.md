@@ -60,6 +60,23 @@ To use the drive: switch battery power off (or remove the batteries), connect US
 reset if the robot was already running. The firmware tells the two apart by the battery voltage
 after the power switch (GP26): about 5.3 V when on, below 1 V when off.
 
+## Configuration and logs
+
+In robot mode, the firmware reads `config.txt` from the drive at boot (it creates the file with
+the defaults and explanations if it is missing). Edit it in drive mode; changes apply at the next
+start in robot mode. Unknown keys and invalid values are ignored.
+
+Each start in robot mode writes a new log file `LOG001.BIN`, `LOG002.BIN`, ... (one above the
+highest existing number; delete old ones from the PC). For now it records the battery voltage.
+The file is written to flash every `log_flush_ms`, so switching off loses at most that much.
+The yellow LED blinks fast if the drive or the log file can't be used.
+
+Print logs as CSV (copy them from the drive first, or read them on the drive):
+
+```bash
+python3 tools/read_log.py "/run/media/$USER/3PI DRIVE/LOG001.BIN" > log001.csv
+```
+
 The mass storage class is a trimmed and patched copy of `deluge-usb-classes` in
 `vendor/deluge-usb-classes` (see `PATCHES.md` there).
 

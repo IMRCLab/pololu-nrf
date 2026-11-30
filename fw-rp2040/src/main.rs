@@ -1,8 +1,10 @@
 #![no_std]
 #![no_main]
 
+use core::cell::{Cell, RefCell};
 use core::fmt::Write as _;
 
+use embassy_futures::select::{Either3, select3};
 use embassy_rp::bind_interrupts;
 use embassy_rp::dma;
 use embassy_rp::flash::Flash;
@@ -27,24 +29,24 @@ mod board {
     pub mod motor;
     pub mod yellow_led;
 }
+mod config;
 mod flash_disk;
+mod logger;
 mod usb_msc;
 
 use crate::board::{
-    battery::Battery, display::Display, encoder, motor::init_motors, yellow_led::YellowLed,
+    battery::Battery,
+    display::Display,
+    encoder::{self, Encoders},
+    motor::{MotorController, init_motors},
+    yellow_led::YellowLed,
 };
+use crate::config::Config;
+use crate::logger::Logger;
 
 bind_interrupts!(struct Irqs {
     DMA_IRQ_0 => dma::InterruptHandler<DMA_CH0>;
 });
-
-#[embassy_executor::task]
-async fn led_blink_task(mut led: YellowLed) {
-    loop {
-        led.toggle();
-        Timer::after(Duration::from_millis(500)).await;
-    }
-}
 
 /// Fixed-size text buffer for formatting without an allocator.
 struct TextBuf {
@@ -126,7 +128,7 @@ async fn main(spawner: embassy_executor::Spawner) {
     let mut disk = flash_disk::FlashDisk::new(Flash::new_blocking(p.FLASH));
     // Without a filesystem the drive still shows up, the host just offers to format it
     let _ = flash_disk::format_if_unformatted(&mut disk).await;
-    let _disk = usb_msc::init(spawner, p.USB, disk);
+    let disk = usb_msc::init(spawner, p.USB, disk);
 
     // The mode is chosen once at boot from the power switch. Running with
     // battery power off means USB powers the robot. Changing it takes a reset.
@@ -138,9 +140,23 @@ async fn main(spawner: embassy_executor::Spawner) {
         core::future::pending::<()>().await;
     }
 
-    // Robot mode: the firmware owns the drive. The host sees the drive
-    // without a medium if the cable is plugged in.
-    spawner.spawn(led_blink_task(led).unwrap());
+    // Robot mode: the firmware owns the drive (configuration, logs). The host
+    // sees the drive without a medium if the cable is plugged in.
+    // Held for good: USB doesn't use the drive in robot mode
+    let mut disk = disk.lock().await;
+    let fs = flash_disk::mount(&mut disk).await;
+    let (config, mut logger) = match &fs {
+        Ok(fs) => {
+            let config = Config::load(fs).await;
+            let logger = match config.log {
+                true => Logger::create(fs, config.log_flush).await.ok(),
+                false => None,
+            };
+            (config, logger)
+        }
+        Err(_) => (Config::default(), None),
+    };
+    let storage_error = Cell::new(fs.is_err() || (config.log && logger.is_none()));
 
     let mut display = Display::new(p.SPI0, p.PIN_2, p.PIN_3, p.PIN_0, p.PIN_1, p.DMA_CH0, Irqs)
         .await
@@ -178,7 +194,21 @@ async fn main(spawner: embassy_executor::Spawner) {
 
     motors.stop();
 
-    // test spin; the display shows battery voltage and encoder counts
+    let battery = RefCell::new(battery);
+    let log = log_battery(&mut logger, &battery, config.log_period, &storage_error);
+    let test_spin = test_spin(&mut motors, &mut display, &encoders, &battery);
+    match select3(blink(led, &storage_error), log, test_spin).await {
+        Either3::First(never) | Either3::Second(never) | Either3::Third(never) => never,
+    }
+}
+
+/// Test spin; the display shows battery voltage and encoder counts
+async fn test_spin(
+    motors: &mut MotorController,
+    display: &mut Display,
+    encoders: &Encoders,
+    battery: &RefCell<Battery>,
+) -> ! {
     const LOOP_PERIOD_MS: u64 = 1;
     const DISPLAY_PERIOD_MS: u64 = 100;
     let mut ticker = Ticker::every(Duration::from_millis(LOOP_PERIOD_MS));
@@ -189,7 +219,8 @@ async fn main(spawner: embassy_executor::Spawner) {
     loop {
         ticker.next().await;
         if tick.is_multiple_of(DISPLAY_PERIOD_MS / LOOP_PERIOD_MS) {
-            draw_status(&mut display, battery.millivolts(), encoders.counts());
+            let millivolts = battery.borrow_mut().millivolts();
+            draw_status(display, millivolts, encoders.counts());
             // 1 KiB at 20 MHz SPI: roughly 0.5 ms, the ticker catches up afterwards
             let _ = display.flush().await;
         }
@@ -200,5 +231,34 @@ async fn main(spawner: embassy_executor::Spawner) {
             delta *= -1.0;
         }
         motors.set_speed(speed, -speed);
+    }
+}
+
+/// Logs the battery voltage every `period`. Stops logging after a write error.
+async fn log_battery(
+    logger: &mut Option<Logger<'_, '_>>,
+    battery: &RefCell<Battery>,
+    period: Duration,
+    storage_error: &Cell<bool>,
+) -> ! {
+    let mut ticker = Ticker::every(period);
+    loop {
+        ticker.next().await;
+        let millivolts = battery.borrow_mut().millivolts();
+        if let Some(log) = logger
+            && log.battery(millivolts).await.is_err()
+        {
+            *logger = None;
+            storage_error.set(true);
+        }
+    }
+}
+
+/// Blinks the LED: slowly, or fast after a storage error (filesystem, log)
+async fn blink(mut led: YellowLed, storage_error: &Cell<bool>) -> ! {
+    loop {
+        led.toggle();
+        let half_period = if storage_error.get() { 100 } else { 500 };
+        Timer::after(Duration::from_millis(half_period)).await;
     }
 }

@@ -8,7 +8,10 @@ use embassy_rp::flash::{self, Blocking, ERASE_SIZE, PAGE_SIZE};
 use embassy_rp::peripherals::FLASH;
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::mutex::Mutex;
-use embedded_fatfs::{FileSystem, FormatVolumeOptions, FsOptions, format_volume};
+use embedded_fatfs::{
+    DefaultTimeProvider, FileSystem, FormatVolumeOptions, FsOptions, LossyOemCpConverter,
+    format_volume,
+};
 use embedded_io_async::{ErrorKind, ErrorType, Read, Seek, SeekFrom, Write};
 
 /// Flash chip size of the 3pi+ 2040
@@ -35,6 +38,20 @@ pub type Flash = flash::Flash<'static, FLASH, Blocking, FLASH_SIZE>;
 
 /// The drive, shared between USB and the firmware
 pub type SharedDisk = Mutex<CriticalSectionRawMutex, FlashDisk>;
+
+/// FAT filesystem on the drive, as used by the firmware
+pub type Fs<'a> = FileSystem<DiskStream<'a>, DefaultTimeProvider, LossyOemCpConverter>;
+
+/// File on [`Fs`]
+pub type FsFile<'f, 'a> =
+    embedded_fatfs::File<'f, DiskStream<'a>, DefaultTimeProvider, LossyOemCpConverter>;
+
+pub type FsError = embedded_fatfs::Error<ErrorKind>;
+
+/// Mounts the FAT filesystem on the drive
+pub async fn mount(disk: &mut FlashDisk) -> Result<Fs<'_>, FsError> {
+    FileSystem::new(DiskStream::new(disk), FsOptions::new()).await
+}
 
 pub struct FlashDisk {
     flash: Flash,
