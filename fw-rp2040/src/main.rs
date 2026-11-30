@@ -6,9 +6,8 @@ mod display;
 use embassy_rp::bind_interrupts;
 use embassy_rp::dma;
 use embassy_rp::gpio::{Level, Output};
-use embassy_time::{Duration, Ticker, Timer};
 use embassy_rp::peripherals::DMA_CH0;
-use embassy_time::{Duration, Timer};
+use embassy_time::{Duration, Ticker, Timer};
 use embedded_graphics::{
     mono_font::{MonoTextStyle, ascii::FONT_6X10},
     pixelcolor::BinaryColor,
@@ -42,7 +41,7 @@ async fn led_blink_task(mut led: Output<'static>) {
 async fn main(spawner: embassy_executor::Spawner) {
     let p = embassy_rp::init(Default::default());
 
-     // Yellow LED, active low.
+    // Yellow LED, active low.
     let led = Output::new(p.PIN_25, Level::High);
     spawner.spawn(led_blink_task(led).unwrap());
 
@@ -58,7 +57,9 @@ async fn main(spawner: embassy_executor::Spawner) {
         .draw(&mut *display)
         .unwrap();
     display.flush().await.unwrap();
-  
+    // Never return: dropping `display` would release its pins and blank the screen.
+    // core::future::pending::<()>().await;
+
     let _encoders = encoder::Encoders::new(p.PIO0, p.PIN_12, p.PIN_13, p.PIN_8, p.PIN_9);
     let _ = _encoders.counts();
 
@@ -96,7 +97,4 @@ async fn main(spawner: embassy_executor::Spawner) {
         }
         motors.set_speed(speed, -speed);
     }
-
-    // Never return: dropping `display` would release its pins and blank the screen.
-    core::future::pending::<()>().await;
 }
