@@ -24,15 +24,18 @@ mod board {
     pub mod display;
     pub mod encoder;
     pub mod motor;
+    pub mod yellow_led;
 }
-use crate::board::{battery::Battery, display::Display, encoder, motor::init_motors};
+use crate::board::{
+    battery::Battery, display::Display, encoder, motor::init_motors, yellow_led::YellowLed,
+};
 
 bind_interrupts!(struct Irqs {
     DMA_IRQ_0 => dma::InterruptHandler<DMA_CH0>;
 });
 
 #[embassy_executor::task]
-async fn led_blink_task(mut led: Output<'static>) {
+async fn led_blink_task(mut led: YellowLed) {
     loop {
         led.toggle();
         Timer::after(Duration::from_millis(500)).await;
@@ -113,8 +116,7 @@ fn draw_status(display: &mut Display, battery_millivolts: u32, (left, right): (i
 async fn main(spawner: embassy_executor::Spawner) {
     let p = embassy_rp::init(Default::default());
 
-    // Yellow LED, active low.
-    let led = Output::new(p.PIN_25, Level::High);
+    let led = YellowLed::new(p.PIN_25);
     spawner.spawn(led_blink_task(led).unwrap());
 
     let mut display = Display::new(p.SPI0, p.PIN_2, p.PIN_3, p.PIN_0, p.PIN_1, p.DMA_CH0, Irqs)
