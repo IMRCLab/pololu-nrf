@@ -27,6 +27,21 @@ mod board {
 }
 use crate::board::{battery::Battery, display::Display, encoder, motor::init_motors};
 
+mod robot {
+    pub mod control;
+    pub mod params;
+}
+use crate::robot::{
+    control::{Control, Tuning},
+    params::POLOLU_3PI,
+};
+
+const TUNING: Tuning = Tuning {
+    kp: 0.01,
+    ki: 0.2,
+    filter_hz: 10.0,
+};
+
 bind_interrupts!(struct Irqs {
     DMA_IRQ_0 => dma::InterruptHandler<DMA_CH0>;
 });
@@ -71,9 +86,15 @@ fn format(args: core::fmt::Arguments) -> TextBuf {
     text
 }
 
-/// Draws the battery voltage (top right corner) and the encoder counts into
-/// the frame buffer. Call [`Display::flush`] afterwards to show them.
-fn draw_status(display: &mut Display, battery_millivolts: u32, (left, right): (i32, i32)) {
+/// Draws the battery voltage (top right corner), the encoder counts and the
+/// measured wheel speeds (rad/s) into the frame buffer. Call [`Display::flush`]
+/// afterwards to show them.
+fn draw_status(
+    display: &mut Display,
+    battery_millivolts: u32,
+    (left, right): (i32, i32),
+    (speed_left, speed_right): (f32, f32),
+) {
     let style = MonoTextStyle::new(&FONT_6X10, BinaryColor::On);
     let right_top = TextStyleBuilder::new()
         .alignment(Alignment::Right)
@@ -96,8 +117,8 @@ fn draw_status(display: &mut Display, battery_millivolts: u32, (left, right): (i
         .draw(&mut **display)
         .unwrap();
 
-    // Encoders: one line each
-    Rectangle::new(Point::new(0, 32), Size::new(128, 20))
+    // Encoders: one line each, then both speeds on one line
+    Rectangle::new(Point::new(0, 32), Size::new(128, 30))
         .into_styled(clear)
         .draw(&mut **display)
         .unwrap();
@@ -107,6 +128,10 @@ fn draw_status(display: &mut Display, battery_millivolts: u32, (left, right): (i
             .draw(&mut **display)
             .unwrap();
     }
+    let text = format(format_args!("w {speed_left:.1} {speed_right:.1} rad/s"));
+    Text::with_baseline(text.as_str(), Point::new(0, 52), style, Baseline::Top)
+        .draw(&mut **display)
+        .unwrap();
 }
 
 #[embassy_executor::main]
@@ -154,27 +179,36 @@ async fn main(spawner: embassy_executor::Spawner) {
 
     motors.stop();
 
-    // test spin; the display shows battery voltage and encoder counts
+    // test spin
+    // the display shows battery voltage and encoder counts
     const LOOP_PERIOD_MS: u64 = 1;
     const DISPLAY_PERIOD_MS: u64 = 100;
+    const DT: f32 = LOOP_PERIOD_MS as f32 / 1000.0;
+    let mut control = Control::new(&POLOLU_3PI, &TUNING, DT, encoders.counts());
     let mut ticker = Ticker::every(Duration::from_millis(LOOP_PERIOD_MS));
-    let mut speed: f32 = 0.0;
-    let mut delta: f32 = 0.0001;
-    let max_duty = 0.3;
+    let mut omega: f32 = 0.0; // rad/s
+    let mut delta: f32 = 0.01; // rad/s per tick
+    let max_omega = 30.0;
     let mut tick: u64 = 0;
     loop {
         ticker.next().await;
         if tick.is_multiple_of(DISPLAY_PERIOD_MS / LOOP_PERIOD_MS) {
-            draw_status(&mut display, battery.millivolts(), encoders.counts());
+            draw_status(
+                &mut display,
+                battery.millivolts(),
+                encoders.counts(),
+                control.speeds(),
+            );
             // 1 KiB at 20 MHz SPI: roughly 0.5 ms, the ticker catches up afterwards
             let _ = display.flush().await;
         }
         tick += 1;
 
-        speed += delta;
-        if speed.abs() >= max_duty {
+        omega += delta;
+        if omega.abs() >= max_omega {
             delta *= -1.0;
         }
-        motors.set_speed(speed, -speed);
+        let (duty_left, duty_right) = control.update(0.0, omega, encoders.counts());
+        motors.set_speed(duty_left, duty_right);
     }
 }

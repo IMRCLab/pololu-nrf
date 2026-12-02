@@ -43,11 +43,12 @@ impl Encoders {
         }
     }
 
-    /// Encoder counts since boot: `(left, right)`
+    /// Encoder counts since boot: `(left, right)`, positive when the wheel turns forward.
     pub fn counts(&self) -> (i32, i32) {
+        // The encoders count down when the wheels turn forward
         (
-            LEFT_COUNT.load(Ordering::Relaxed),
-            RIGHT_COUNT.load(Ordering::Relaxed),
+            LEFT_COUNT.load(Ordering::Relaxed).wrapping_neg(),
+            RIGHT_COUNT.load(Ordering::Relaxed).wrapping_neg(),
         )
     }
 }
