@@ -54,9 +54,12 @@ async fn led_blink_task(mut led: Output<'static>) {
     }
 }
 
-/// Fixed-size text buffer for formatting without an allocator.
+/// Characters per display line: 128 px / 6 px (FONT_6X10)
+const LINE_CHARS: usize = 21;
+
+/// Fixed-size text buffer for formatting without an allocator, one display line long.
 struct TextBuf {
-    buf: [u8; 16],
+    buf: [u8; LINE_CHARS],
     len: usize,
 }
 
@@ -79,7 +82,7 @@ impl TextBuf {
 /// Writes formatted text into a fresh [`TextBuf`].
 fn format(args: core::fmt::Arguments) -> TextBuf {
     let mut text = TextBuf {
-        buf: [0; 16],
+        buf: [0; LINE_CHARS],
         len: 0,
     };
     let _ = text.write_fmt(args);
