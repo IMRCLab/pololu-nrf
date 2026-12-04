@@ -2,7 +2,7 @@
 
 | Pin | no SD logging (standard)| bumper + line + led + no buttons | bumper + no line sensor 3 + led + button c | no bumper + line + led + button c | bumper + line + no led + button a | 
 |---|---|---|---|---|---|
-| GP0 | Display D/C + Button C|SD Card SPI0 RX | **Button C** | **Button C** | SD Card SPI0 RX | 
+| GP0 | Display D/C + Button C (shared)|SD Card SPI0 RX | **Button C** | **Button C** | SD Card SPI0 RX | 
 | GP1 | Display Reset|SD Card SPI0 CSn | SD Card SPI0 CSn | SD Card SPI0 CSn | SD Card SPI0 CSn |
 | GP2 | Display clock|SD Card SPI0 SCK | SD Card SPI0 SCK | SD Card SPI0 SCK | SD Card SPI0 SCK |
 | GP3 | Display data / RGB LED data|SD Card SPI0 TX | SD Card SPI0 TX | SD Card SPI0 TX | SD Card SPI0 TX |
@@ -27,11 +27,14 @@
 | GP22 | Line sensor 1| Line sensor 1 | Line sensor 1 | Line sensor 1 | Line sensor 1 |
 | GP23 | Bump emitter | Bump emitter | Bump emitter | Bump emitter | Bump emitter |
 | GP24 | -|- | - | - | - |
-| GP25 | Yellow LED + Button A|Yellow LED | Yellow LED | Yellow LED | **Button A** |
+| GP25 | Yellow LED + Button A (shared)|Yellow LED | Yellow LED | Yellow LED | **Button A** |
 | GP26 | Line sensor emitter + Battery ADC |Line sensor emitter | Line sensor emitter | Line sensor emitter | Line sensor emitter |
 | GP27 | -|- | - | - | - |
 | GP28 | UART0 TX|UART0 TX | UART0 TX | UART0 TX | UART0 TX |
 | GP29 | UART0 RX|UART0 RX | UART0 RX | UART0 RX | UART0 RX |
+| QSPI_SS | Flash CS + Button B (BOOTSEL)|Flash CS + Button B | Flash CS + Button B | Flash CS + Button B | Flash CS + Button B |
+
+Shared pins are read by briefly disabling the output driver; see [fw-rp2040/README.md](fw-rp2040/README.md#shared-pins).
 
 ### XIAO-nRF52840-Plus
 | XIAO Pin | Function |

@@ -21,13 +21,19 @@ use panic_halt as _;
 
 mod board {
     pub mod battery;
+    pub mod buttons;
     pub mod display;
     pub mod encoder;
     pub mod motor;
     pub mod yellow_led;
 }
 use crate::board::{
-    battery::Battery, display::Display, encoder, motor::init_motors, yellow_led::YellowLed,
+    battery::Battery,
+    buttons::{Buttons, Event},
+    display::Display,
+    encoder,
+    motor::init_motors,
+    yellow_led::YellowLed,
 };
 
 bind_interrupts!(struct Irqs {
@@ -44,7 +50,7 @@ async fn led_blink_task(mut led: YellowLed) {
 
 /// Fixed-size text buffer for formatting without an allocator.
 struct TextBuf {
-    buf: [u8; 16],
+    buf: [u8; 24],
     len: usize,
 }
 
@@ -67,7 +73,7 @@ impl TextBuf {
 /// Writes formatted text into a fresh [`TextBuf`].
 fn format(args: core::fmt::Arguments) -> TextBuf {
     let mut text = TextBuf {
-        buf: [0; 16],
+        buf: [0; 24],
         len: 0,
     };
     let _ = text.write_fmt(args);
@@ -112,6 +118,25 @@ fn draw_status(display: &mut Display, battery_millivolts: u32, (left, right): (i
     }
 }
 
+/// Draws the current button states and the last pressed button into the
+/// bottom line of the frame buffer, e.g. `Btn: A-C  Last: C`.
+fn draw_buttons(display: &mut Display, pressed: [bool; 3], last: Option<char>) {
+    let style = MonoTextStyle::new(&FONT_6X10, BinaryColor::On);
+    Rectangle::new(Point::new(0, 54), Size::new(128, 10))
+        .into_styled(PrimitiveStyle::with_fill(BinaryColor::Off))
+        .draw(&mut **display)
+        .unwrap();
+    let [a, b, c] = [('A', pressed[0]), ('B', pressed[1]), ('C', pressed[2])]
+        .map(|(name, on)| if on { name } else { '-' });
+    let text = format(format_args!(
+        "Btn: {a}{b}{c}  Last: {}",
+        last.unwrap_or('-')
+    ));
+    Text::with_baseline(text.as_str(), Point::new(0, 54), style, Baseline::Top)
+        .draw(&mut **display)
+        .unwrap();
+}
+
 #[embassy_executor::main]
 async fn main(spawner: embassy_executor::Spawner) {
     let p = embassy_rp::init(Default::default());
@@ -131,6 +156,9 @@ async fn main(spawner: embassy_executor::Spawner) {
         .draw(&mut *display)
         .unwrap();
     display.flush().await.unwrap();
+
+    let mut buttons = Buttons::new(p.BOOTSEL, &display);
+    let mut last_pressed = None;
 
     let mut battery = Battery::new(p.ADC, p.PIN_26);
     let encoders = encoder::Encoders::new(p.PIO0, p.PIN_12, p.PIN_13, p.PIN_8, p.PIN_9);
@@ -156,8 +184,9 @@ async fn main(spawner: embassy_executor::Spawner) {
 
     motors.stop();
 
-    // test spin; the display shows battery voltage and encoder counts
+    // test spin; the display shows battery voltage, encoder counts and buttons
     const LOOP_PERIOD_MS: u64 = 1;
+    const BUTTON_PERIOD_MS: u64 = 10;
     const DISPLAY_PERIOD_MS: u64 = 100;
     let mut ticker = Ticker::every(Duration::from_millis(LOOP_PERIOD_MS));
     let mut speed: f32 = 0.0;
@@ -166,8 +195,27 @@ async fn main(spawner: embassy_executor::Spawner) {
     let mut tick: u64 = 0;
     loop {
         ticker.next().await;
+        if tick.is_multiple_of(BUTTON_PERIOD_MS / LOOP_PERIOD_MS) {
+            // Button C must be read between display transfers (shared D/C pin)
+            let events = [
+                ('A', buttons.a.check()),
+                ('B', buttons.b.check()),
+                ('C', buttons.c.check(&display)),
+            ];
+            for (name, event) in events {
+                if event == Some(Event::Pressed) {
+                    last_pressed = Some(name);
+                }
+            }
+        }
         if tick.is_multiple_of(DISPLAY_PERIOD_MS / LOOP_PERIOD_MS) {
+            let pressed = [
+                buttons.a.is_pressed(),
+                buttons.b.is_pressed(),
+                buttons.c.is_pressed(&display),
+            ];
             draw_status(&mut display, battery.millivolts(), encoders.counts());
+            draw_buttons(&mut display, pressed, last_pressed);
             // 1 KiB at 20 MHz SPI: roughly 0.5 ms, the ticker catches up afterwards
             let _ = display.flush().await;
         }
