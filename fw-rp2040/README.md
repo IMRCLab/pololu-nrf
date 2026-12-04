@@ -9,13 +9,26 @@ Compared with Pololu's official [C library and MicroPython library](https://gith
 | Motors | DRV8838 drivers, PWM + direction | ✅ | ✅ | ✅ [`board/motor.rs`](src/board/motor.rs) |
 | Encoders | Quadrature, read by PIO | ❌ | ✅ | ✅ [`board/encoder.rs`](src/board/encoder.rs) |
 | Battery voltage | ADC on GP26 (1/11 divider) | ✅ | ✅ | ✅ [`board/battery.rs`](src/board/battery.rs) |
-| Buttons A, B, C | 3 pushbuttons | ✅ | ✅ | ❌ |
+| Buttons A, B, C | 3 pushbuttons on shared pins (see below) | ✅ | ✅ | ✅ [`board/buttons.rs`](src/board/buttons.rs) |
 | RGB LEDs | 6× APA102-compatible | ✅ | ✅ | ❌ |
 | Buzzer | PWM | ❌ | ✅ | ❌ |
 | Line sensors | 5 IR reflectance sensors | ✅ | ✅ | ❌ |
 | Bump sensors | 2 IR sensors | ✅ | ✅ | ❌ |
 | IMU | LSM6DSO (accelerometer, gyro), LIS3MDL (magnetometer) | ❌ | ✅ | ❌ |
 | Robot editions | Standard / Turtle / Hyper gear ratios | ❌ | ✅ | ❌ |
+
+## Shared pins
+
+Some pins serve two functions. The drivers handle this as follows:
+
+| Pin | Functions | Handling |
+|---|---|---|
+| GP25 | Yellow LED (output) + Button A | `YellowLed` owns the pin. `ButtonA` disables the output for ~2 µs to sample the pin (the LED goes dark meanwhile). |
+| QSPI_SS | Flash chip select + Button B (BOOTSEL) | `ButtonB` owns the `BOOTSEL` peripheral and uses `embassy_rp::bootsel`, which runs from RAM and pauses core 1 and flash DMA while reading. |
+| GP0 | Display D/C (output) + Button C | `Display` owns the pin. `ButtonC` enables the pull-up and disables the output for ~2 µs to sample; reading requires `&Display`, so it cannot happen during a display transfer. |
+| GP26 | Battery ADC + line sensor emitter control | `Battery` owns the pin. Not yet shared: once line sensors are supported, read the battery only when no line sensor reading is in progress. |
+
+As in the official libraries, buttons offer `is_pressed()` (raw state) and `check()` (debounced press/release event, `Debouncer::debounce` defaults to 10 ms).
 
 # Building and flashing
 
