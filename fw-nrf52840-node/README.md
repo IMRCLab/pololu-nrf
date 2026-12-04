@@ -44,8 +44,8 @@ RX src=0x91e0 dst=0xffff n=40 lqi=187            received a frame for us
 Flash two (or more) nodes and the sniffer (`--features rx`), plug all of them in, then:
 
 ```bash
-python3 ../tools/log.py --duration 60      # writes run-<date>-<time>.csv
-python3 ../tools/plot.py run-*.csv         # prints a summary, saves run-....png
+python3 ../tools/nrf-comm/log.py --duration 60      # writes run-<date>-<time>.csv
+python3 ../tools/nrf-comm/plot.py run-*.csv         # prints a summary, saves run-....png
 ```
 
 Requires `pyserial` and `matplotlib`. `log.py` finds the dongles by USB ID, so no
