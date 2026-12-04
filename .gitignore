@@ -1,4 +1,4 @@
 target/
 Cargo.lock
 *.hex
-*.zip
+*.zip__pycache__/
