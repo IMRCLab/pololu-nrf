@@ -31,6 +31,8 @@ mod board {
 }
 mod config;
 mod flash_disk;
+mod flash_erase;
+mod layout;
 mod logger;
 mod usb_msc;
 
@@ -126,8 +128,14 @@ async fn main(spawner: embassy_executor::Spawner) {
     let mut battery = Battery::new(p.ADC, p.PIN_26);
 
     let mut disk = flash_disk::FlashDisk::new(Flash::new_blocking(p.FLASH));
-    // Without a filesystem the drive still shows up, the host just offers to format it
-    let _ = flash_disk::format_if_unformatted(&mut disk).await;
+    // Only the robot formats the drive (fixed layout for the log). Formatting
+    // takes about 30 s, with the LED on.
+    let mut storage_ok = true;
+    if !layout::is_valid(&mut disk) {
+        led.on();
+        storage_ok = layout::format(&mut disk).await.is_ok();
+        led.off();
+    }
     let disk = usb_msc::init(spawner, p.USB, disk);
 
     // The mode is chosen once at boot from the power switch. Running with
@@ -144,19 +152,19 @@ async fn main(spawner: embassy_executor::Spawner) {
     // sees the drive without a medium if the cable is plugged in.
     // Held for good: USB doesn't use the drive in robot mode
     let mut disk = disk.lock().await;
-    let fs = flash_disk::mount(&mut disk).await;
-    let (config, mut logger) = match &fs {
-        Ok(fs) => {
-            let config = Config::load(fs).await;
-            let logger = match config.log {
-                true => Logger::create(fs, config.log_flush).await.ok(),
-                false => None,
-            };
-            (config, logger)
+    let config = match flash_disk::mount(&mut disk).await {
+        Ok(fs) => Config::load(&fs).await,
+        Err(_) => {
+            storage_ok = false;
+            Config::default()
         }
-        Err(_) => (Config::default(), None),
     };
-    let storage_error = Cell::new(fs.is_err() || (config.log && logger.is_none()));
+    // Erases what the previous run logged: ~150 ms per 64 KiB it wrote
+    let mut logger = match config.log && storage_ok {
+        true => Logger::start(&mut disk, config.log_flush).ok(),
+        false => None,
+    };
+    let storage_error = Cell::new(!storage_ok || (config.log && logger.is_none()));
 
     let mut display = Display::new(p.SPI0, p.PIN_2, p.PIN_3, p.PIN_0, p.PIN_1, p.DMA_CH0, Irqs)
         .await
@@ -236,7 +244,7 @@ async fn test_spin(
 
 /// Logs the battery voltage every `period`. Stops logging after a write error.
 async fn log_battery(
-    logger: &mut Option<Logger<'_, '_>>,
+    logger: &mut Option<Logger<'_>>,
     battery: &RefCell<Battery>,
     period: Duration,
     storage_error: &Cell<bool>,
@@ -246,7 +254,7 @@ async fn log_battery(
         ticker.next().await;
         let millivolts = battery.borrow_mut().millivolts();
         if let Some(log) = logger
-            && log.battery(millivolts).await.is_err()
+            && log.battery(millivolts).is_err()
         {
             *logger = None;
             storage_error.set(true);

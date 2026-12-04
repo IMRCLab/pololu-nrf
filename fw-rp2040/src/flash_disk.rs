@@ -2,24 +2,25 @@
 //!
 //! Flash is erased in 4 KiB sectors, but USB and the FAT library write smaller
 //! pieces. Writes therefore go to a one-sector cache that is written to flash
-//! when another sector is touched or on `flush()`.
+//! when another sector is touched or on `flush()`. The log bypasses the cache:
+//! it erases and programs flash directly ([`FlashDisk::erase`],
+//! [`FlashDisk::program`]).
 
 use embassy_rp::flash::{self, Blocking, ERASE_SIZE, PAGE_SIZE};
 use embassy_rp::peripherals::FLASH;
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::mutex::Mutex;
-use embedded_fatfs::{
-    DefaultTimeProvider, FileSystem, FormatVolumeOptions, FsOptions, LossyOemCpConverter,
-    format_volume,
-};
+use embedded_fatfs::{DefaultTimeProvider, FileSystem, FsOptions, LossyOemCpConverter};
 use embedded_io_async::{ErrorKind, ErrorType, Read, Seek, SeekFrom, Write};
 
+use crate::flash_erase;
+
 /// Flash chip size of the 3pi+ 2040
-const FLASH_SIZE: usize = 16 * 1024 * 1024;
+pub const FLASH_SIZE: usize = 16 * 1024 * 1024;
 
 /// Start of the drive in flash. The firmware must end before it (FLASH length
 /// in memory.x).
-const DISK_OFFSET: u32 = 2 * 1024 * 1024;
+pub const DISK_OFFSET: u32 = 2 * 1024 * 1024;
 
 /// Drive size: the rest of the flash (14 MiB)
 pub const DISK_SIZE: u32 = FLASH_SIZE as u32 - DISK_OFFSET;
@@ -28,12 +29,6 @@ const SECTOR_SIZE: usize = ERASE_SIZE;
 
 const _: () = assert!((DISK_OFFSET as usize).is_multiple_of(SECTOR_SIZE));
 
-/// Volume label of a drive formatted by the firmware (11 characters)
-const VOLUME_LABEL: [u8; 11] = *b"3PI DRIVE  ";
-
-const README: &[u8] = b"3pi+ 2040 drive.\r\n\
-Log files from the robot are stored here, and its configuration can be edited here.\r\n";
-
 pub type Flash = flash::Flash<'static, FLASH, Blocking, FLASH_SIZE>;
 
 /// The drive, shared between USB and the firmware
@@ -41,10 +36,6 @@ pub type SharedDisk = Mutex<CriticalSectionRawMutex, FlashDisk>;
 
 /// FAT filesystem on the drive, as used by the firmware
 pub type Fs<'a> = FileSystem<DiskStream<'a>, DefaultTimeProvider, LossyOemCpConverter>;
-
-/// File on [`Fs`]
-pub type FsFile<'f, 'a> =
-    embedded_fatfs::File<'f, DiskStream<'a>, DefaultTimeProvider, LossyOemCpConverter>;
 
 pub type FsError = embedded_fatfs::Error<ErrorKind>;
 
@@ -128,6 +119,37 @@ impl FlashDisk {
         Ok(())
     }
 
+    /// Erases `len` bytes at drive offset `offset` (multiples of 4 KiB),
+    /// bypassing the cache. Aligned 64 KiB blocks use the fast block erase.
+    pub fn erase(&mut self, offset: u32, len: u32) -> Result<(), flash::Error> {
+        check_range(offset, len as usize)?;
+        self.drop_cached(offset, len)?;
+        let start = DISK_OFFSET + offset;
+        flash_erase::erase(&mut self.flash, start, start + len)
+    }
+
+    /// Programs `data` at drive offset `offset` without erasing, bypassing the
+    /// cache. Flash bits only change from 1 to 0 this way, so the area must be
+    /// erased; `0xFF` bytes leave flash unchanged.
+    pub fn program(&mut self, offset: u32, data: &[u8]) -> Result<(), flash::Error> {
+        check_range(offset, data.len())?;
+        self.drop_cached(offset, data.len() as u32)?;
+        self.flash.blocking_write(DISK_OFFSET + offset, data)
+    }
+
+    /// Writes out and forgets the cached sector if it overlaps `len` bytes at
+    /// drive offset `offset`
+    fn drop_cached(&mut self, offset: u32, len: u32) -> Result<(), flash::Error> {
+        if let Some(sector) = self.cached {
+            let start = sector * SECTOR_SIZE as u32;
+            if start < offset + len && offset < start + SECTOR_SIZE as u32 {
+                self.flush()?;
+                self.cached = None;
+            }
+        }
+        Ok(())
+    }
+
     fn flash_matches_cache(&mut self, base: u32) -> Result<bool, flash::Error> {
         let mut page = [0; PAGE_SIZE];
         for (i, cached) in self.cache.as_chunks::<PAGE_SIZE>().0.iter().enumerate() {
@@ -154,34 +176,6 @@ fn split(pos: u32, len: usize) -> (u32, usize, usize) {
     let sector = pos / SECTOR_SIZE as u32;
     let start = pos as usize % SECTOR_SIZE;
     (sector, start, len.min(SECTOR_SIZE - start))
-}
-
-/// Formats the drive as FAT with a `README.TXT`, unless sector 0 already holds a
-/// boot sector or partition table (0x55AA signature): those are kept, also if
-/// the host formatted the drive differently.
-pub async fn format_if_unformatted(
-    disk: &mut FlashDisk,
-) -> Result<(), embedded_fatfs::Error<ErrorKind>> {
-    let mut signature = [0; 2];
-    disk.read(510, &mut signature)
-        .map_err(|_| embedded_fatfs::Error::Io(ErrorKind::Other))?;
-    if signature == [0x55, 0xAA] {
-        return Ok(());
-    }
-
-    let mut stream = DiskStream::new(disk);
-    let options = FormatVolumeOptions::new().volume_label(VOLUME_LABEL);
-    format_volume(&mut stream, options).await?;
-    stream.seek(SeekFrom::Start(0)).await?;
-
-    let fs = FileSystem::new(&mut stream, FsOptions::new()).await?;
-    let mut file = fs.root_dir().create_file("README.TXT").await?;
-    file.write_all(README).await?;
-    file.flush().await?;
-    drop(file);
-    fs.unmount().await?;
-    stream.flush().await?;
-    Ok(())
 }
 
 /// Byte stream over the drive, for the FAT library

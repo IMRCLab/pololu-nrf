@@ -1,28 +1,38 @@
-//! Binary log file for each run in robot mode: `LOG001.BIN`, `LOG002.BIN`, ...
+//! Log file `LOG.BIN`, written directly to flash
+//!
+//! `LOG.BIN` has a fixed place and size (see `layout`). Each start in robot
+//! mode overwrites it: the part the previous run wrote is erased at start (the
+//! rest is still erased), then records are programmed into the erased flash.
+//! Nothing is erased while running, and nothing outside `LOG.BIN` is written.
 //!
 //! Format (little endian), read by `tools/read_log.py`:
-//! - header: magic `3PIL`, version `u16` (1), reserved `u16` (0)
+//! - header: magic `3PIL`, version `u16` (2), reserved `u16` (0)
 //! - records: time since boot in ms `u32`, kind `u8`, payload length `u8`, payload
+//! - then erased flash (`0xFF`): kind `0xFF` ends the log
 //!
 //! Record kinds and payloads:
 //! - 1, battery: battery voltage after the power switch in mV `u16`
 //!
-//! The file is written to flash every `flush_interval`, so a power-off loses
-//! at most that much of the log.
+//! Records are at most 256 bytes, so every 256-byte flash page holds the kind
+//! byte of some record, which is never `0xFF`: only pages after the end of the
+//! log are fully erased. That is how the next start finds the end.
 
+use embassy_rp::flash::{self, ERASE_SIZE, PAGE_SIZE};
 use embassy_time::{Duration, Instant};
-use embedded_io_async::Write;
 
-use crate::flash_disk::{Fs, FsError, FsFile};
+use crate::flash_disk::FlashDisk;
+use crate::layout::{LOG_OFFSET, LOG_SIZE};
 
 const MAGIC: &[u8; 4] = b"3PIL";
-const VERSION: u16 = 1;
-
-/// Highest log file number (3 digits)
-const MAX_NUMBER: u16 = 999;
+const VERSION: u16 = 2;
 
 /// Record time (`u32`), kind (`u8`), payload length (`u8`)
 const RECORD_HEADER_SIZE: usize = 6;
+const MAX_PAYLOAD: usize = PAGE_SIZE - RECORD_HEADER_SIZE;
+
+const PAGE: u32 = PAGE_SIZE as u32;
+const SECTOR: u32 = ERASE_SIZE as u32;
+const BLOCK: u32 = 64 * 1024;
 
 #[derive(Clone, Copy)]
 #[repr(u8)]
@@ -30,103 +40,154 @@ pub enum Kind {
     Battery = 1,
 }
 
-pub struct Logger<'f, 'a> {
-    file: FsFile<'f, 'a>,
+#[derive(Debug)]
+pub enum LogError {
+    Flash,
+    /// `LOG.BIN` is full
+    Full,
+    /// Payload longer than `MAX_PAYLOAD`
+    TooLong,
+}
+
+impl From<flash::Error> for LogError {
+    fn from(_: flash::Error) -> Self {
+        LogError::Flash
+    }
+}
+
+pub struct Logger<'d> {
+    disk: &'d mut FlashDisk,
+    /// Page being filled
+    page: [u8; PAGE_SIZE],
+    /// Log offset of `page`
+    page_start: u32,
+    /// Bytes in `page`
+    filled: usize,
+    /// Bytes of `page` already programmed to flash
+    programmed: usize,
     flush_interval: Duration,
     next_flush: Instant,
 }
 
-impl<'f, 'a> Logger<'f, 'a> {
-    /// Creates the next log file (one number above the highest existing one)
-    pub async fn create(fs: &'f Fs<'a>, flush_interval: Duration) -> Result<Self, FsError> {
-        let number = highest_number(fs).await? + 1;
-        if number > MAX_NUMBER {
-            return Err(FsError::AlreadyExists);
-        }
-        let name = file_name(number);
-        let name = core::str::from_utf8(&name).map_err(|_| FsError::InvalidInput)?;
-        let mut file = fs.root_dir().create_file(name).await?;
-
+impl<'d> Logger<'d> {
+    /// Erases what the previous run wrote and starts a new log, written to
+    /// flash every `flush_interval`
+    pub fn start(disk: &'d mut FlashDisk, flush_interval: Duration) -> Result<Self, LogError> {
+        erase_previous_log(disk)?;
+        let mut logger = Self {
+            disk,
+            page: [0xFF; PAGE_SIZE],
+            page_start: 0,
+            filled: 0,
+            programmed: 0,
+            flush_interval,
+            next_flush: Instant::now() + flush_interval,
+        };
         let mut header = [0; 8];
         header[..4].copy_from_slice(MAGIC);
         header[4..6].copy_from_slice(&VERSION.to_le_bytes());
-        file.write_all(&header).await?;
-        file.flush().await?;
-
-        Ok(Self {
-            file,
-            flush_interval,
-            next_flush: Instant::now() + flush_interval,
-        })
+        logger.append(&header)?;
+        logger.flush()?;
+        Ok(logger)
     }
 
     /// Logs the battery voltage
-    pub async fn battery(&mut self, millivolts: u32) -> Result<(), FsError> {
+    pub fn battery(&mut self, millivolts: u32) -> Result<(), LogError> {
         let millivolts = millivolts.min(u16::MAX.into()) as u16;
-        self.record(Kind::Battery, &millivolts.to_le_bytes()).await
+        self.record(Kind::Battery, &millivolts.to_le_bytes())
     }
 
-    /// Appends a record, and writes the file to flash when due
-    pub async fn record(&mut self, kind: Kind, payload: &[u8]) -> Result<(), FsError> {
-        let len = u8::try_from(payload.len()).map_err(|_| FsError::InvalidInput)?;
+    /// Appends a record, and writes to flash when due
+    pub fn record(&mut self, kind: Kind, payload: &[u8]) -> Result<(), LogError> {
+        if payload.len() > MAX_PAYLOAD {
+            return Err(LogError::TooLong);
+        }
+        let size = RECORD_HEADER_SIZE + payload.len();
+        let used = self.page_start as usize + self.filled;
+        if used + size > LOG_SIZE as usize {
+            return Err(LogError::Full);
+        }
+
         let now = Instant::now();
         // Wraps after 49 days
         let time = now.as_millis() as u32;
-
-        let mut record = [0; RECORD_HEADER_SIZE + u8::MAX as usize];
-        record[..4].copy_from_slice(&time.to_le_bytes());
-        record[4] = kind as u8;
-        record[5] = len;
-        record[RECORD_HEADER_SIZE..][..payload.len()].copy_from_slice(payload);
-        self.file
-            .write_all(&record[..RECORD_HEADER_SIZE + payload.len()])
-            .await?;
+        let mut header = [0; RECORD_HEADER_SIZE];
+        header[..4].copy_from_slice(&time.to_le_bytes());
+        header[4] = kind as u8;
+        header[5] = payload.len() as u8;
+        self.append(&header)?;
+        self.append(payload)?;
 
         if now >= self.next_flush {
-            self.flush().await?;
+            self.flush()?;
         }
         Ok(())
     }
 
-    /// Writes the file (data and size) to flash
-    pub async fn flush(&mut self) -> Result<(), FsError> {
+    /// Programs the logged data not yet in flash (a partly filled page is
+    /// topped up later: programming only clears bits)
+    pub fn flush(&mut self) -> Result<(), LogError> {
         self.next_flush = Instant::now() + self.flush_interval;
-        self.file.flush().await
+        if self.programmed < self.filled {
+            let offset = LOG_OFFSET + self.page_start + self.programmed as u32;
+            self.disk
+                .program(offset, &self.page[self.programmed..self.filled])?;
+            self.programmed = self.filled;
+        }
+        Ok(())
+    }
+
+    fn append(&mut self, mut bytes: &[u8]) -> Result<(), LogError> {
+        while !bytes.is_empty() {
+            let n = bytes.len().min(PAGE_SIZE - self.filled);
+            self.page[self.filled..self.filled + n].copy_from_slice(&bytes[..n]);
+            self.filled += n;
+            bytes = &bytes[n..];
+            if self.filled == PAGE_SIZE {
+                self.flush()?;
+                self.page = [0xFF; PAGE_SIZE];
+                self.page_start += PAGE;
+                self.filled = 0;
+                self.programmed = 0;
+            }
+        }
+        Ok(())
     }
 }
 
-/// Highest number of an existing log file, 0 if there is none
-async fn highest_number(fs: &Fs<'_>) -> Result<u16, FsError> {
-    let mut highest = 0;
-    let mut entries = fs.root_dir().iter();
-    while let Some(entry) = entries.next().await {
-        if let Some(number) = parse_file_name(entry?.short_file_name_as_bytes()) {
-            highest = highest.max(number);
+/// Erases the pages the previous run wrote, from the end backwards: if power
+/// fails meanwhile, the log is still "data, then erased" for the next start.
+fn erase_previous_log(disk: &mut FlashDisk) -> Result<(), flash::Error> {
+    let used = used_pages(disk)? * PAGE;
+    let mut end = used.next_multiple_of(SECTOR);
+    while end > 0 {
+        let block_start = (end - 1) / BLOCK * BLOCK;
+        // A block erase (~150 ms) is faster than more than three sector
+        // erases (~45 ms each), and the rest of the block is erased anyway
+        let chunk_end = if end - block_start > 3 * SECTOR {
+            block_start + BLOCK
+        } else {
+            end
+        };
+        disk.erase(LOG_OFFSET + block_start, chunk_end - block_start)?;
+        end = block_start;
+    }
+    Ok(())
+}
+
+/// Number of pages before the first erased one (binary search: written pages
+/// come first)
+fn used_pages(disk: &mut FlashDisk) -> Result<u32, flash::Error> {
+    let (mut low, mut high) = (0, LOG_SIZE / PAGE);
+    let mut page = [0; PAGE_SIZE];
+    while low < high {
+        let mid = low + (high - low) / 2;
+        disk.read(LOG_OFFSET + mid * PAGE, &mut page)?;
+        if page.iter().all(|&b| b == 0xFF) {
+            high = mid;
+        } else {
+            low = mid + 1;
         }
     }
-    Ok(highest)
-}
-
-/// `LOGnnn.BIN` for `number` (at most 999)
-fn file_name(number: u16) -> [u8; 10] {
-    let mut name = *b"LOG000.BIN";
-    let mut value = number;
-    for digit in name[3..6].iter_mut().rev() {
-        *digit = b'0' + (value % 10) as u8;
-        value /= 10;
-    }
-    name
-}
-
-/// Number of a `LOGnnn.BIN` file name (8.3 names are upper case)
-fn parse_file_name(name: &[u8]) -> Option<u16> {
-    let digits = name.strip_prefix(b"LOG")?.strip_suffix(b".BIN")?;
-    if digits.len() != 3 || !digits.iter().all(u8::is_ascii_digit) {
-        return None;
-    }
-    Some(
-        digits
-            .iter()
-            .fold(0, |n, digit| n * 10 + u16::from(digit - b'0')),
-    )
+    Ok(low)
 }
