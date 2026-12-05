@@ -3,87 +3,127 @@
 
 Usage: read_log.py LOG.BIN [more files ...] > log.csv
 
-Columns: file, time since boot in s, quantity, value. Records with several
-values (motors) give one row per value, all with the same time:
-pwm_left/pwm_right (applied duty cycle, -1 to 1, sign = direction) and
-encoder_left/encoder_right (counts since boot).
-The format is described in fw-rp2040/src/logger.rs. plot_log.py uses this
-module to plot a log.
+Columns: file, time since boot in s, event, variable, value: one row per
+logged variable. The log describes its event types and their variables in its
+header, so this works whatever the firmware logs. The format is described in
+fw-rp2040/src/logger.rs. plot_log.py uses this module (`load`) to plot a log.
 """
 
 import struct
 import sys
+from dataclasses import dataclass
 
-MAGIC = b"3PIL"
-HEADER = struct.Struct("<4sHH")  # magic, version, reserved
-RECORD = struct.Struct("<IBB")  # time in ms, kind, payload length
-VERSION = 2
-END = 0xFF  # kind of erased flash: the log ends here
-
-KIND_BATTERY = 1
-KIND_MOTORS = 2
-PWM_FULL = 10000  # duty cycle unit in the log: 10000 = full duty
-MOTORS = struct.Struct("<hhii")  # pwm left, right, encoder left, right
+MAGIC = b"RPOL"
+HEADER = struct.Struct("<4sHB")  # magic, version, number of event types
+VERSION = 1
+ENTRY = struct.Struct("<BI")  # event id, time since boot in us (wraps)
+END = 0xFF  # event id of erased flash: the log ends here
+TIME_WRAP = 1 << 32  # the entry time wraps every 2^32 us (71.6 minutes)
 
 
-def parse(f):
-    """Yields (time in ms, kind, payload) for each record in the open file `f`.
+@dataclass
+class Event:
+    id: int
+    name: str
+    variables: list  # variable names, in payload order
+    payload: struct.Struct
 
-    Reads sequentially and stops at the first erased record: LOG.BIN is 13 MiB,
-    but only the part the last run wrote is read from the drive.
-    """
+
+def read_string(f):
+    data = bytearray()
+    while (byte := f.read(1)) not in (b"\0", b""):
+        data += byte
+    if not byte:
+        raise ValueError("log header ends early")
+    return data.decode()
+
+
+def read_byte(f):
+    data = f.read(1)
+    if not data:
+        raise ValueError("log header ends early")
+    return data[0]
+
+
+def read_header(f):
+    """Reads the header of the open file `f`; returns {event id: Event}."""
     header = f.read(HEADER.size)
     if len(header) < HEADER.size:
         raise ValueError("not a 3pi+ 2040 log file")
-    magic, version, _ = HEADER.unpack(header)
+    magic, version, count = HEADER.unpack(header)
     if magic != MAGIC:
         raise ValueError("not a 3pi+ 2040 log file")
     if version != VERSION:
-        raise ValueError(f"unsupported log version {version}")
+        raise ValueError(f"unsupported log version {version} (this reads {VERSION})")
 
+    events = {}
+    for _ in range(count):
+        event_id = read_byte(f)
+        name = read_string(f)
+        names, types = [], ""
+        for _ in range(read_byte(f)):
+            variable = read_string(f)  # name(T)
+            if len(variable) < 4 or variable[-3] != "(" or variable[-1] != ")":
+                raise ValueError(f"bad variable {variable!r} of event {name}")
+            names.append(variable[:-3])
+            types += variable[-2]
+        try:
+            payload = struct.Struct("<" + types)
+        except struct.error:
+            raise ValueError(f"unknown variable type in event {name}: {types}") from None
+        events[event_id] = Event(event_id, name, names, payload)
+    return events
+
+
+def parse(f):
+    """Yields (Event, time in us, values) for each entry in the open file `f`.
+
+    Reads sequentially and stops at the first erased entry: LOG.BIN is 13 MiB,
+    but only the part the last run wrote is read from the drive. The stored
+    time wraps every 2^32 us; it is unwrapped here (assuming no gap between
+    entries is that long: the firmware logs the battery every second).
+    """
+    events = read_header(f)
+    wraps = 0
+    last = 0
     while True:
-        record = f.read(RECORD.size)
-        if len(record) < RECORD.size:
+        entry = f.read(ENTRY.size)
+        if len(entry) < ENTRY.size:
             return  # end of the file (full log)
-        time_ms, kind, length = RECORD.unpack(record)
-        if kind == END:
+        event_id, time_us = ENTRY.unpack(entry)
+        if event_id == END:
             return
-        payload = f.read(length)
-        if len(payload) < length:
-            print("warning: incomplete record at the end", file=sys.stderr)
+        if time_us < last:
+            wraps += 1
+        last = time_us
+        time_us += wraps * TIME_WRAP
+        event = events.get(event_id)
+        if event is None:
+            raise ValueError(f"unknown event id {event_id} (corrupt log?)")
+        payload = f.read(event.payload.size)
+        if len(payload) < event.payload.size:
+            print("warning: incomplete entry at the end", file=sys.stderr)
             return
-        yield time_ms, kind, payload
+        yield event, time_us, event.payload.unpack(payload)
 
 
-def decode(kind, payload):
-    """Returns [(quantity, value), ...] for a record; None for unknown kinds."""
-    try:
-        if kind == KIND_BATTERY:
-            (millivolts,) = struct.unpack("<H", payload)
-            return [("battery_V", millivolts / 1000)]
-        if kind == KIND_MOTORS:
-            pwm_left, pwm_right, encoder_left, encoder_right = MOTORS.unpack(payload)
-            return [
-                ("pwm_left", pwm_left / PWM_FULL),
-                ("pwm_right", pwm_right / PWM_FULL),
-                ("encoder_left", encoder_left),
-                ("encoder_right", encoder_right),
-            ]
-    except struct.error:
-        pass
-    return None
+def load(path):
+    """Reads a log into columns: {event name: {"time": [s], variable: [values]}}.
 
-
-def records(f):
-    """Yields (time in s, quantity, value as text) for each value in `f`."""
-    for time_ms, kind, payload in parse(f):
-        values = decode(kind, payload)
-        if values is None:
-            yield time_ms / 1000, f"kind{kind}", payload.hex()
-            continue
-        for quantity, value in values:
-            text = f"{value:.4f}" if isinstance(value, float) else str(value)
-            yield time_ms / 1000, quantity, text
+    Every event type of the header is present, also without entries.
+    """
+    with open_log(path) as f:
+        events = read_header(f)
+        f.seek(0)
+        columns = {
+            e.name: {"time": [], **{v: [] for v in e.variables}} for e in events.values()
+        }
+        for event, time_us, values in parse(f):
+            event_columns = columns[event.name]
+            event_columns["time"].append(time_us / 1e6)
+            for name, value in zip(event.variables, values):
+                event_columns[name].append(value)
+    return columns
 
 
 def open_log(path):
@@ -94,14 +134,16 @@ def open_log(path):
 def main():
     if len(sys.argv) < 2:
         sys.exit(__doc__)
-    print("file,time_s,quantity,value")
+    print("file,time_s,event,variable,value")
     for path in sys.argv[1:]:
-        with open_log(path) as f:
-            try:
-                for time_s, quantity, value in records(f):
-                    print(f"{path},{time_s:.3f},{quantity},{value}")
-            except (ValueError, struct.error) as e:
-                print(f"{path}: {e}", file=sys.stderr)
+        try:
+            with open_log(path) as f:
+                for event, time_us, values in parse(f):
+                    for name, value in zip(event.variables, values):
+                        text = f"{value:g}" if isinstance(value, float) else value
+                        print(f"{path},{time_us / 1e6:.6f},{event.name},{name},{text}")
+        except (OSError, ValueError) as e:
+            print(f"{path}: {e}", file=sys.stderr)
 
 
 if __name__ == "__main__":

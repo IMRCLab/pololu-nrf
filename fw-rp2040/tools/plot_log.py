@@ -4,8 +4,9 @@
 Usage: plot_log.py LOG.BIN [-o plot.png] [--edition standard|turtle|hyper]
                     [--counts-per-rev N] [--window-ms MS]
 
-Top: histogram of the intervals between consecutive motor records (how well
-the log period is held; log scale, so rare long gaps stay visible).
+Top: histogram of the intervals between consecutive motor entries (how well
+the log period is held; log scale, so rare long gaps stay visible), and the
+battery voltage over time.
 Below: applied PWM and the wheels' angular velocity over time, left and right
 motor in separate columns, to compare how well the PWM matches the wheel
 speed. The velocity is the change of the encoder count over a centered time
@@ -46,25 +47,27 @@ GRID = "#e4e3df"
 COUNTS_PER_REV = {"standard": 358.3, "turtle": 900.0, "hyper": 180.0}
 
 
-def load_motors(path):
-    """Returns time (s), pwm left, pwm right, encoder left, encoder right lists."""
-    columns = ([], [], [], [], [])
-    with read_log.open_log(path) as f:
-        for time_ms, kind, payload in read_log.parse(f):
-            if kind != read_log.KIND_MOTORS:
-                continue
-            values = read_log.decode(kind, payload)
-            if values is None:
-                continue
-            columns[0].append(time_ms / 1000)
-            for column, (_, value) in zip(columns[1:], values):
-                column.append(value)
-    return columns
+# Applied PWM in the log: 10000 = full duty
+PWM_FULL = 10000
+
+
+def load(path):
+    """Returns the log's motors and battery columns (see read_log.load), PWM
+    scaled to -1..1 and the battery voltage to V."""
+    log = read_log.load(path)
+    motors, battery = log.get("motors"), log.get("battery")
+    if motors is None:
+        raise ValueError("the log has no motors event")
+    for side in ("pwm_left", "pwm_right"):
+        motors[side] = [p / PWM_FULL for p in motors[side]]
+    if battery is not None:
+        battery["voltage"] = [mv / 1000 for mv in battery["voltage_mv"]]
+    return motors, battery
 
 
 def angular_velocity(times, counts, window, counts_per_rev):
-    """Wheel angular velocity in rad/s at each record: change of the count
-    between the first and last record within +-window/2 (centered, so it is
+    """Wheel angular velocity in rad/s at each entry: change of the count
+    between the first and last entry within +-window/2 (centered, so it is
     not delayed relative to the PWM). NaN where the window holds no time span.
     """
     radians_per_count = 2 * math.pi / counts_per_rev
@@ -82,7 +85,7 @@ def angular_velocity(times, counts, window, counts_per_rev):
 
 def pwm_direction(pwm):
     """+1 where the PWM was increasing, -1 where decreasing: the sign of the
-    last change up to each record (the first change for records before it).
+    last change up to each entry (the first change for entries before it).
     """
     direction = []
     last = 0
@@ -128,28 +131,44 @@ def style(ax):
 
 
 def plot_intervals(ax, times):
-    intervals = [round((b - a) * 1000) for a, b in zip(times, times[1:])]
+    intervals = [(b - a) * 1000 for a, b in zip(times, times[1:])]
     if not intervals:
-        ax.text(0.5, 0.5, "fewer than 2 records", ha="center", va="center",
+        ax.text(0.5, 0.5, "fewer than 2 entries", ha="center", va="center",
                 transform=ax.transAxes, color=INK_SECONDARY)
         style(ax)
         return
-    low, high = min(intervals), max(intervals)
-    # One bar per ms (timestamps have 1 ms resolution)
-    bins = [b - 0.5 for b in range(low, high + 2)]
-    ax.hist(intervals, bins=bins, color=PWM_COLOR, edgecolor=SURFACE, linewidth=1)
+    # 0.1 ms bins (timestamps are in us)
+    low, high = math.floor(min(intervals) * 10), math.ceil(max(intervals) * 10)
+    bins = [b / 10 for b in range(low, max(high, low + 1) + 1)]
+    ax.hist(intervals, bins=bins, color=PWM_COLOR, edgecolor=SURFACE, linewidth=0.5)
     ax.set_yscale("log")
     # Below 1, so that an interval seen only once still shows as a bar
     ax.set_ylim(bottom=0.5)
     median = statistics.median(intervals)
     ax.axvline(median, color=INK_SECONDARY, linewidth=1, linestyle="--")
-    ax.annotate(f"median {median:g} ms", (median, 1), xycoords=("data", "axes fraction"),
+    ax.annotate(f"median {median:.2f} ms", (median, 1), xycoords=("data", "axes fraction"),
                 xytext=(4, -4), textcoords="offset points", va="top",
                 color=INK_SECONDARY, fontsize=9)
-    ax.set_title(f"Intervals between log records  (n = {len(intervals) + 1}, "
-                 f"median {median:g} ms, max {high} ms)", fontsize=11, loc="left")
+    ax.set_title(f"Intervals between motor entries  (n = {len(intervals) + 1}, "
+                 f"median {median:.2f} ms, max {max(intervals):.2f} ms)", fontsize=11, loc="left")
     ax.set_xlabel("interval (ms)")
-    ax.set_ylabel("records (log scale)")
+    ax.set_ylabel("entries (log scale)")
+    style(ax)
+
+
+def plot_battery(ax, battery):
+    if not battery or not battery["time"]:
+        ax.text(0.5, 0.5, "no battery entries", ha="center", va="center",
+                transform=ax.transAxes, color=INK_SECONDARY)
+        ax.set_title("Battery voltage", fontsize=11, loc="left")
+        style(ax)
+        return
+    voltage = battery["voltage"]
+    ax.plot(battery["time"], voltage, color=INK_SECONDARY, linewidth=1.5,
+            marker="o", markersize=3)
+    ax.set_title(f"Battery voltage  (last {voltage[-1]:.2f} V)", fontsize=11, loc="left")
+    ax.set_xlabel("time since boot (s)")
+    ax.set_ylabel("V")
     style(ax)
 
 
@@ -177,15 +196,19 @@ def main():
     window = args.window_ms / 1000
 
     try:
-        times, pwm_left, pwm_right, encoder_left, encoder_right = load_motors(args.log)
+        motors, battery = load(args.log)
     except (OSError, ValueError) as e:
         sys.exit(f"{args.log}: {e}")
+    times = motors["time"]
     if not times:
-        sys.exit(f"{args.log}: no motor records")
+        sys.exit(f"{args.log}: no motor entries")
+    pwm_left, pwm_right = motors["pwm_left"], motors["pwm_right"]
+    encoder_left, encoder_right = motors["encoder_left"], motors["encoder_right"]
 
     fig = plt.figure(figsize=(12, 13), facecolor=SURFACE, layout="constrained")
     grid = fig.add_gridspec(4, 2, height_ratios=[1, 1, 1, 1.4])
-    plot_intervals(fig.add_subplot(grid[0, :]), times)
+    plot_intervals(fig.add_subplot(grid[0, 0]), times)
+    plot_battery(fig.add_subplot(grid[0, 1]), battery)
 
     pwm_ax_left = fig.add_subplot(grid[1, 0])
     pwm_ax_right = fig.add_subplot(grid[1, 1], sharex=pwm_ax_left, sharey=pwm_ax_left)

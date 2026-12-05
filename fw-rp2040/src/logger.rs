@@ -2,23 +2,34 @@
 //!
 //! `LOG.BIN` has a fixed place and size (see `layout`). Each start in robot
 //! mode overwrites it: the part the previous run wrote is erased at start (the
-//! rest is still erased), then records are programmed into the erased flash.
+//! rest is still erased), then entries are programmed into the erased flash.
 //! Nothing is erased while running, and nothing outside `LOG.BIN` is written.
 //!
-//! Format (little endian), read by `tools/read_log.py`:
-//! - header: magic `3PIL`, version `u16` (2), reserved `u16` (0)
-//! - records: time since boot in ms `u32`, kind `u8`, payload length `u8`, payload
-//! - then erased flash (`0xFF`): kind `0xFF` ends the log
+//! The log describes itself, like the Crazyflie's uSD deck event log: the
+//! header lists the event types with their variable names and types, so a
+//! reader (`tools/read_log.py`) parses any log without knowing which events the
+//! firmware had. Format (little endian, no padding):
+//! - header: magic `RPOL`, format version `u16` (1), number of event types `u8`
+//! - per event type: id `u8`, name, number of variables `u8`, then each
+//!   variable as `name(T)`; every string ends with a NUL byte. `T` is a Python
+//!   `struct` type character: `b`/`B` (i8/u8), `h`/`H` (i16/u16), `i`/`I`
+//!   (i32/u32), `f` (f32)
+//! - entries: event id `u8`, time since boot in µs `u32`, then the variables
+//!   in header order (fixed size per event type). The time wraps every
+//!   2^32 µs (71.6 minutes): readers add 2^32 when it goes back. The battery
+//!   entry every second keeps the gaps far shorter than that.
+//! - then erased flash (`0xFF`): event id `0xFF` ends the log
 //!
-//! Record kinds and payloads:
-//! - 1, battery: battery voltage after the power switch in mV `u16` (not
-//!   logged anymore; readers still know it)
-//! - 2, motors (every `log_period_ms`): applied PWM duty cycle left, right `i16` (signed by
-//!   direction, 10000 = full duty), encoder counts left, right `i32`
+//! Unlike the Crazyflie format there is no CRC at the end: the log has no end
+//! that is written, it is cut off where the robot was switched off.
 //!
-//! Records are at most 256 bytes, so every 256-byte flash page holds the kind
-//! byte of some record, which is never `0xFF`: only pages after the end of the
+//! Entries are at most 256 bytes and event ids are below 255, so every 256-byte
+//! flash page holds the id of some entry, which is never `0xFF`
+//! (header pages hold text and small numbers): only pages after the end of the
 //! log are fully erased. That is how the next start finds the end.
+//!
+//! Event types are declared in [`events!`] below; each gets a method on
+//! [`Logger`] that writes one entry.
 
 use embassy_rp::flash::{self, ERASE_SIZE, PAGE_SIZE};
 use embassy_time::{Duration, Instant};
@@ -26,30 +37,116 @@ use embassy_time::{Duration, Instant};
 use crate::flash_disk::FlashDisk;
 use crate::layout::{LOG_OFFSET, LOG_SIZE};
 
-const MAGIC: &[u8; 4] = b"3PIL";
-const VERSION: u16 = 2;
+const MAGIC: &[u8; 4] = b"RPOL";
+const VERSION: u16 = 1;
 
-/// Record time (`u32`), kind (`u8`), payload length (`u8`)
-const RECORD_HEADER_SIZE: usize = 6;
-const MAX_PAYLOAD: usize = PAGE_SIZE - RECORD_HEADER_SIZE;
+/// Event id (`u8`), time (`u32`)
+const ENTRY_HEADER_SIZE: usize = 5;
+const MAX_PAYLOAD: usize = PAGE_SIZE - ENTRY_HEADER_SIZE;
 
 const PAGE: u32 = PAGE_SIZE as u32;
 const SECTOR: u32 = ERASE_SIZE as u32;
 const BLOCK: u32 = 64 * 1024;
 
-#[derive(Clone, Copy)]
-#[repr(u8)]
-pub enum Kind {
-    Motors = 2,
+/// Declares the event types: for each, `id method { variable: type, ... }`
+/// adds `Logger::method(variable, ...)`, which logs one entry, and the event's
+/// description in the log header (name = method name).
+macro_rules! events {
+    ($(
+        $(#[$doc:meta])*
+        $id:literal $name:ident { $($variable:ident : $type:ty),* $(,)? }
+    )*) => {
+        const EVENTS: &[Event] = &[$(
+            Event {
+                id: $id,
+                name: stringify!($name),
+                variables: &[$((stringify!($variable), <$type as Variable>::TYPE)),*],
+                size: 0 $(+ <$type as Variable>::SIZE)*,
+            },
+        )*];
+
+        impl Logger<'_> {
+            $(
+                $(#[$doc])*
+                #[allow(clippy::too_many_arguments)]
+                pub fn $name(&mut self, $($variable: $type),*) -> Result<(), LogError> {
+                    const SIZE: usize = 0 $(+ <$type as Variable>::SIZE)*;
+                    let mut payload = [0u8; SIZE];
+                    let mut _at = 0;
+                    $(
+                        $variable.write(&mut payload[_at..]);
+                        _at += <$type as Variable>::SIZE;
+                    )*
+                    self.entry($id, &payload)
+                }
+            )*
+        }
+    };
 }
+
+events! {
+    /// Motors: applied PWM duty cycle (signed by direction, 10000 = full duty)
+    /// and encoder counts since boot
+    1 motors { pwm_left: i16, pwm_right: i16, encoder_left: i32, encoder_right: i32 }
+    /// Battery voltage after the power switch in mV
+    2 battery { voltage_mv: u16 }
+}
+
+struct Event {
+    id: u8,
+    name: &'static str,
+    /// Name and type character of each variable
+    variables: &'static [(&'static str, u8)],
+    /// Payload size in bytes
+    size: usize,
+}
+
+// Checked at compile time: ids unique and below 255, counts fit a `u8`,
+// entries fit a page
+const _: () = {
+    assert!(EVENTS.len() < 0xFF, "too many event types");
+    let mut i = 0;
+    while i < EVENTS.len() {
+        assert!(EVENTS[i].variables.len() <= 0xFF, "too many variables");
+        assert!(EVENTS[i].id < 0xFF, "event ids must be below 255");
+        assert!(EVENTS[i].size <= MAX_PAYLOAD, "event payload too large");
+        let mut j = i + 1;
+        while j < EVENTS.len() {
+            assert!(EVENTS[i].id != EVENTS[j].id, "duplicate event id");
+            j += 1;
+        }
+        i += 1;
+    }
+};
+
+/// A type that can be a logged variable
+trait Variable {
+    /// Python `struct` type character
+    const TYPE: u8;
+    const SIZE: usize;
+    /// Writes the value (little endian) to the start of `out`
+    fn write(self, out: &mut [u8]);
+}
+
+macro_rules! variable {
+    ($($type:ty => $char:literal),*) => {$(
+        impl Variable for $type {
+            const TYPE: u8 = $char;
+            const SIZE: usize = core::mem::size_of::<$type>();
+            fn write(self, out: &mut [u8]) {
+                out[..Self::SIZE].copy_from_slice(&self.to_le_bytes());
+            }
+        }
+    )*};
+}
+
+variable!(i8 => b'b', u8 => b'B', i16 => b'h', u16 => b'H', i32 => b'i', u32 => b'I', f32 => b'f');
 
 #[derive(Debug)]
 pub enum LogError {
     Flash,
     /// `LOG.BIN` is full
     Full,
-    /// Payload longer than `MAX_PAYLOAD`
-    TooLong,
 }
 
 impl From<flash::Error> for LogError {
@@ -86,43 +183,40 @@ impl<'d> Logger<'d> {
             flush_interval,
             next_flush: Instant::now() + flush_interval,
         };
-        let mut header = [0; 8];
-        header[..4].copy_from_slice(MAGIC);
-        header[4..6].copy_from_slice(&VERSION.to_le_bytes());
-        logger.append(&header)?;
+        logger.write_header()?;
         logger.flush()?;
         Ok(logger)
     }
 
-    /// Logs the motors: applied PWM `(left, right)` and encoder counts
-    /// `(left, right)`
-    pub fn motors(&mut self, pwm: (i16, i16), counts: (i32, i32)) -> Result<(), LogError> {
-        let mut payload = [0; 12];
-        payload[0..2].copy_from_slice(&pwm.0.to_le_bytes());
-        payload[2..4].copy_from_slice(&pwm.1.to_le_bytes());
-        payload[4..8].copy_from_slice(&counts.0.to_le_bytes());
-        payload[8..12].copy_from_slice(&counts.1.to_le_bytes());
-        self.record(Kind::Motors, &payload)
+    fn write_header(&mut self) -> Result<(), LogError> {
+        self.append(MAGIC)?;
+        self.append(&VERSION.to_le_bytes())?;
+        self.append(&[EVENTS.len() as u8])?;
+        for event in EVENTS {
+            self.append(&[event.id])?;
+            self.append(event.name.as_bytes())?;
+            self.append(&[0, event.variables.len() as u8])?;
+            for &(name, type_char) in event.variables {
+                self.append(name.as_bytes())?;
+                self.append(&[b'(', type_char, b')', 0])?;
+            }
+        }
+        Ok(())
     }
 
-    /// Appends a record, and writes to flash when due
-    pub fn record(&mut self, kind: Kind, payload: &[u8]) -> Result<(), LogError> {
-        if payload.len() > MAX_PAYLOAD {
-            return Err(LogError::TooLong);
-        }
-        let size = RECORD_HEADER_SIZE + payload.len();
+    /// Appends an entry, and writes to flash when due
+    fn entry(&mut self, id: u8, payload: &[u8]) -> Result<(), LogError> {
+        let size = ENTRY_HEADER_SIZE + payload.len();
         let used = self.page_start as usize + self.filled;
         if used + size > LOG_SIZE as usize {
             return Err(LogError::Full);
         }
 
         let now = Instant::now();
-        // Wraps after 49 days
-        let time = now.as_millis() as u32;
-        let mut header = [0; RECORD_HEADER_SIZE];
-        header[..4].copy_from_slice(&time.to_le_bytes());
-        header[4] = kind as u8;
-        header[5] = payload.len() as u8;
+        let mut header = [0; ENTRY_HEADER_SIZE];
+        header[0] = id;
+        // Wraps every 71.6 minutes, see the format above
+        header[1..].copy_from_slice(&(now.as_micros() as u32).to_le_bytes());
         self.append(&header)?;
         self.append(payload)?;
 

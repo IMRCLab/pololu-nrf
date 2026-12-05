@@ -80,22 +80,30 @@ the next start in robot mode. Unknown keys and invalid values are ignored.
 
 Each start in robot mode overwrites `LOG.BIN`: copy it to the PC before running the robot again.
 It records the applied motor PWM (signed duty cycle) and both encoder counts every
-`log_period_ms` (default 10 ms = 100 Hz). A record takes 18 bytes: at 100 Hz about 1.8 KB/s, so
-`LOG.BIN` holds about 2 hours. The log is written straight into flash that was erased
+`log_period_ms` (default 10 ms = 100 Hz), and the battery voltage once per second. A motor entry
+takes 17 bytes: at 100 Hz about 1.7 KB/s, so `LOG.BIN` holds about 2.2 hours. The log is written straight into flash that was erased
 beforehand, so logging never erases flash while the robot runs (about 0.5 ms per 256 bytes of
 log). Instead, the start in robot mode erases what the previous run wrote: about 150 ms per
 64 KiB. Switching off loses at most the last `log_flush_ms` of the log. When `LOG.BIN` is full,
 logging stops. The yellow LED blinks fast if the drive or the log can't be used.
 
-Print the log as CSV (one row per value: `pwm_left`, `pwm_right` from -1 to 1, `encoder_left`,
-`encoder_right`):
+The log describes itself, like the Crazyflie's uSD deck event log: its header lists the event
+types (`motors`, `battery`) with their variable names and types, followed by the entries (event
+id, time in µs as a `u32` that wraps every 71.6 minutes and is unwrapped by the reader,
+values). So the tools read any log, also after the firmware logs other events,
+and the format version in the header marks future format changes. Event types are declared in
+`src/logger.rs` with the `events!` macro, which also generates the method that logs one entry
+(e.g. `logger.battery(millivolts)`); see there for the exact format.
+
+Print the log as CSV (one row per value: time, event, variable, value; the PWM is in units of
+1/10000 of full duty, the battery voltage in mV):
 
 ```bash
 python3 tools/read_log.py "/run/media/$USER/3PI DRIVE/LOG.BIN" > log.csv
 ```
 
-Plot it (needs `pip install matplotlib`): a histogram of the intervals between records (how well
-the log period is held, including rare long gaps), and PWM and wheel angular velocity over time
+Plot it (needs `pip install matplotlib`): a histogram of the intervals between motor entries (how
+well the log period is held, including rare long gaps), the battery voltage, and PWM and wheel angular velocity over time
 for the left and right motor, to see how well the PWM matches the wheel speed. The velocity is
 the encoder count change over a centered 50 ms window (`--window-ms`), converted with the counts
 per wheel revolution of the robot's edition (`--edition standard|turtle|hyper`, default standard:

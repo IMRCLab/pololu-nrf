@@ -22,11 +22,11 @@ const DEFAULT_FILE: &str = "\
 # Unknown keys and invalid values are ignored (the default is used).
 
 # Write LOG.BIN (overwritten at each start in robot mode): motor PWM and
-# encoder counts. on or off
+# encoder counts, battery voltage once per second. on or off
 log = on
 
-# Time between log records in ms (10 = 100 Hz, at least 1). Each record takes
-# 18 bytes: at 10 ms, LOG.BIN holds about 2 hours.
+# Time between motor log entries in ms (10 = 100 Hz, at least 1). Each entry
+# takes 17 bytes: at 10 ms, LOG.BIN holds about 2.2 hours.
 log_period_ms = 10
 
 # Time between writes of the log to flash, in ms. At most this much of the log
@@ -37,7 +37,7 @@ log_flush_ms = 200
 pub struct Config {
     /// Write a log file
     pub log: bool,
-    /// Time between log records
+    /// Time between motor log entries
     pub log_period: Duration,
     /// Time between writes of the log to flash
     pub log_flush: Duration,
