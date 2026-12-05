@@ -21,11 +21,13 @@ const DEFAULT_FILE: &str = "\
 # One `key = value` per line; `#` starts a comment.
 # Unknown keys and invalid values are ignored (the default is used).
 
-# Write LOG.BIN (overwritten at each start in robot mode): on or off
+# Write LOG.BIN (overwritten at each start in robot mode): motor PWM and
+# encoder counts. on or off
 log = on
 
-# Time between battery voltage records in the log, in ms
-log_period_ms = 1000
+# Time between log records in ms (10 = 100 Hz, at least 1). Each record takes
+# 18 bytes: at 10 ms, LOG.BIN holds about 2 hours.
+log_period_ms = 10
 
 # Time between writes of the log to flash, in ms. At most this much of the log
 # is lost when the robot is switched off.
@@ -35,7 +37,7 @@ log_flush_ms = 200
 pub struct Config {
     /// Write a log file
     pub log: bool,
-    /// Time between battery voltage records
+    /// Time between log records
     pub log_period: Duration,
     /// Time between writes of the log to flash
     pub log_flush: Duration,
@@ -45,7 +47,7 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             log: true,
-            log_period: Duration::from_millis(1000),
+            log_period: Duration::from_millis(10),
             log_flush: Duration::from_millis(200),
         }
     }
@@ -84,7 +86,7 @@ impl Config {
             match key.trim() {
                 "log" => config.log = parse_bool(value).unwrap_or(config.log),
                 "log_period_ms" => {
-                    config.log_period = parse_millis(value, 10).unwrap_or(config.log_period)
+                    config.log_period = parse_millis(value, 1).unwrap_or(config.log_period)
                 }
                 "log_flush_ms" => {
                     config.log_flush = parse_millis(value, 100).unwrap_or(config.log_flush)

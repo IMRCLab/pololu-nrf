@@ -202,9 +202,16 @@ async fn main(spawner: embassy_executor::Spawner) {
 
     motors.stop();
 
-    let battery = RefCell::new(battery);
-    let log = log_battery(&mut logger, &battery, config.log_period, &storage_error);
-    let test_spin = test_spin(&mut motors, &mut display, &encoders, &battery);
+    // Shared by the control loop (sets speeds) and the log (reads the PWM)
+    let motors = RefCell::new(motors);
+    let log = log_motors(
+        &mut logger,
+        &motors,
+        &encoders,
+        config.log_period,
+        &storage_error,
+    );
+    let test_spin = test_spin(&motors, &mut display, &encoders, &mut battery);
     match select3(blink(led, &storage_error), log, test_spin).await {
         Either3::First(never) | Either3::Second(never) | Either3::Third(never) => never,
     }
@@ -212,10 +219,10 @@ async fn main(spawner: embassy_executor::Spawner) {
 
 /// Test spin; the display shows battery voltage and encoder counts
 async fn test_spin(
-    motors: &mut MotorController,
+    motors: &RefCell<MotorController>,
     display: &mut Display,
     encoders: &Encoders,
-    battery: &RefCell<Battery>,
+    battery: &mut Battery,
 ) -> ! {
     const LOOP_PERIOD_MS: u64 = 1;
     const DISPLAY_PERIOD_MS: u64 = 100;
@@ -227,8 +234,7 @@ async fn test_spin(
     loop {
         ticker.next().await;
         if tick.is_multiple_of(DISPLAY_PERIOD_MS / LOOP_PERIOD_MS) {
-            let millivolts = battery.borrow_mut().millivolts();
-            draw_status(display, millivolts, encoders.counts());
+            draw_status(display, battery.millivolts(), encoders.counts());
             // 1 KiB at 20 MHz SPI: roughly 0.5 ms, the ticker catches up afterwards
             let _ = display.flush().await;
         }
@@ -238,23 +244,25 @@ async fn test_spin(
         if speed.abs() >= max_duty {
             delta *= -1.0;
         }
-        motors.set_speed(speed, -speed);
+        motors.borrow_mut().set_speed(speed, -speed);
     }
 }
 
-/// Logs the battery voltage every `period`. Stops logging after a write error.
-async fn log_battery(
+/// Logs the applied motor PWM and the encoder counts every `period`. Stops
+/// logging after a write error or when the log is full.
+async fn log_motors(
     logger: &mut Option<Logger<'_>>,
-    battery: &RefCell<Battery>,
+    motors: &RefCell<MotorController>,
+    encoders: &Encoders,
     period: Duration,
     storage_error: &Cell<bool>,
 ) -> ! {
     let mut ticker = Ticker::every(period);
     loop {
         ticker.next().await;
-        let millivolts = battery.borrow_mut().millivolts();
+        let pwm = motors.borrow().pwm();
         if let Some(log) = logger
-            && log.battery(millivolts).is_err()
+            && log.motors(pwm, encoders.counts()).is_err()
         {
             *logger = None;
             storage_error.set(true);

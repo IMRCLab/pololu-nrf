@@ -3,14 +3,29 @@ use embassy_rp::{
     pwm::{PwmOutput, SetDutyCycle},
 };
 
+/// Full duty cycle in the units of [`Motor::pwm`]
+pub const PWM_FULL: i16 = 10_000;
+
 pub struct Motor<'a> {
     pwm: PwmOutput<'a>,
     direction: Output<'a>,
+    /// Applied duty cycle, signed by direction, in 1/[`PWM_FULL`]
+    applied: i16,
 }
 
 impl<'a> Motor<'a> {
     pub fn new(pwm: PwmOutput<'a>, direction: Output<'a>) -> Self {
-        Self { pwm, direction }
+        Self {
+            pwm,
+            direction,
+            applied: 0,
+        }
+    }
+
+    /// Applied duty cycle, signed by direction (positive: direction pin high),
+    /// in 1/[`PWM_FULL`] of the full duty cycle
+    pub fn pwm(&self) -> i16 {
+        self.applied
     }
 
     pub fn set_speed(&mut self, speed: f32) {
@@ -22,13 +37,18 @@ impl<'a> Motor<'a> {
             self.direction.set_low();
         }
 
-        let duty = (speed.abs() * self.pwm.max_duty_cycle() as f32) as u16;
+        let max_duty = self.pwm.max_duty_cycle();
+        let duty = (speed.abs() * max_duty as f32) as u16;
 
         self.pwm.set_duty_cycle(duty).unwrap();
+
+        let fraction = (u32::from(duty) * PWM_FULL as u32 / u32::from(max_duty.max(1))) as i16;
+        self.applied = if speed >= 0.0 { fraction } else { -fraction };
     }
 
     pub fn stop(&mut self) {
         self.pwm.set_duty_cycle(0).unwrap();
+        self.applied = 0;
     }
 }
 
@@ -50,6 +70,11 @@ impl MotorController {
     pub fn stop(&mut self) {
         self.left.stop();
         self.right.stop();
+    }
+
+    /// Applied duty cycles `(left, right)`, see [`Motor::pwm`]
+    pub fn pwm(&self) -> (i16, i16) {
+        (self.left.pwm(), self.right.pwm())
     }
 }
 

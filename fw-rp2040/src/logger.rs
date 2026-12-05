@@ -11,7 +11,10 @@
 //! - then erased flash (`0xFF`): kind `0xFF` ends the log
 //!
 //! Record kinds and payloads:
-//! - 1, battery: battery voltage after the power switch in mV `u16`
+//! - 1, battery: battery voltage after the power switch in mV `u16` (not
+//!   logged anymore; readers still know it)
+//! - 2, motors (every `log_period_ms`): applied PWM duty cycle left, right `i16` (signed by
+//!   direction, 10000 = full duty), encoder counts left, right `i32`
 //!
 //! Records are at most 256 bytes, so every 256-byte flash page holds the kind
 //! byte of some record, which is never `0xFF`: only pages after the end of the
@@ -37,7 +40,7 @@ const BLOCK: u32 = 64 * 1024;
 #[derive(Clone, Copy)]
 #[repr(u8)]
 pub enum Kind {
-    Battery = 1,
+    Motors = 2,
 }
 
 #[derive(Debug)]
@@ -91,10 +94,15 @@ impl<'d> Logger<'d> {
         Ok(logger)
     }
 
-    /// Logs the battery voltage
-    pub fn battery(&mut self, millivolts: u32) -> Result<(), LogError> {
-        let millivolts = millivolts.min(u16::MAX.into()) as u16;
-        self.record(Kind::Battery, &millivolts.to_le_bytes())
+    /// Logs the motors: applied PWM `(left, right)` and encoder counts
+    /// `(left, right)`
+    pub fn motors(&mut self, pwm: (i16, i16), counts: (i32, i32)) -> Result<(), LogError> {
+        let mut payload = [0; 12];
+        payload[0..2].copy_from_slice(&pwm.0.to_le_bytes());
+        payload[2..4].copy_from_slice(&pwm.1.to_le_bytes());
+        payload[4..8].copy_from_slice(&counts.0.to_le_bytes());
+        payload[8..12].copy_from_slice(&counts.1.to_le_bytes());
+        self.record(Kind::Motors, &payload)
     }
 
     /// Appends a record, and writes to flash when due

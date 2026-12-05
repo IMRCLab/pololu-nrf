@@ -79,16 +79,33 @@ explanations if it is missing; at most 2 KiB are read). Edit it in drive mode; c
 the next start in robot mode. Unknown keys and invalid values are ignored.
 
 Each start in robot mode overwrites `LOG.BIN`: copy it to the PC before running the robot again.
-For now it records the battery voltage. The log is written straight into flash that was erased
+It records the applied motor PWM (signed duty cycle) and both encoder counts every
+`log_period_ms` (default 10 ms = 100 Hz). A record takes 18 bytes: at 100 Hz about 1.8 KB/s, so
+`LOG.BIN` holds about 2 hours. The log is written straight into flash that was erased
 beforehand, so logging never erases flash while the robot runs (about 0.5 ms per 256 bytes of
 log). Instead, the start in robot mode erases what the previous run wrote: about 150 ms per
 64 KiB. Switching off loses at most the last `log_flush_ms` of the log. When `LOG.BIN` is full,
 logging stops. The yellow LED blinks fast if the drive or the log can't be used.
 
-Print the log as CSV:
+Print the log as CSV (one row per value: `pwm_left`, `pwm_right` from -1 to 1, `encoder_left`,
+`encoder_right`):
 
 ```bash
 python3 tools/read_log.py "/run/media/$USER/3PI DRIVE/LOG.BIN" > log.csv
+```
+
+Plot it (needs `pip install matplotlib`): a histogram of the intervals between records (how well
+the log period is held, including rare long gaps), and PWM and wheel angular velocity over time
+for the left and right motor, to see how well the PWM matches the wheel speed. The velocity is
+the encoder count change over a centered 50 ms window (`--window-ms`), converted with the counts
+per wheel revolution of the robot's edition (`--edition standard|turtle|hyper`, default standard:
+358.3 counts per revolution; or `--counts-per-rev`). At the bottom, angular velocity against PWM
+for each wheel, split by increasing and decreasing PWM: shows the motor's dead band, the slope
+and any hysteresis (the two directions forming separate branches). Without `-o`, the plot opens
+in a window.
+
+```bash
+python3 tools/plot_log.py "/run/media/$USER/3PI DRIVE/LOG.BIN" -o log.png
 ```
 
 The mass storage class is a trimmed and patched copy of `deluge-usb-classes` in
