@@ -2,3 +2,4 @@ target/
 Cargo.lock
 *.hex
 *.zip
+__pycache__/
