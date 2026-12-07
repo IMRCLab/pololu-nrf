@@ -5,6 +5,7 @@ use core::fmt::Write as _;
 
 use embassy_rp::bind_interrupts;
 use embassy_rp::dma;
+use embassy_rp::flash::Flash;
 use embassy_rp::gpio::{Level, Output};
 use embassy_rp::peripherals::DMA_CH0;
 use embassy_time::{Duration, Ticker, Timer};
@@ -27,6 +28,11 @@ mod board {
     pub mod motor;
     pub mod yellow_led;
 }
+/// USB drive in flash
+mod storage {
+    pub mod flash_disk;
+    pub mod usb_msc;
+}
 use crate::board::{
     battery::Battery,
     buttons::{Buttons, Event},
@@ -35,6 +41,7 @@ use crate::board::{
     motor::init_motors,
     yellow_led::YellowLed,
 };
+use crate::storage::{flash_disk::FlashDisk, usb_msc};
 
 bind_interrupts!(struct Irqs {
     DMA_IRQ_0 => dma::InterruptHandler<DMA_CH0>;
@@ -141,7 +148,22 @@ fn draw_buttons(display: &mut Display, pressed: [bool; 3], last: Option<char>) {
 async fn main(spawner: embassy_executor::Spawner) {
     let p = embassy_rp::init(Default::default());
 
-    let led = YellowLed::new(p.PIN_25);
+    let mut led = YellowLed::new(p.PIN_25);
+    let mut battery = Battery::new(p.ADC, p.PIN_26);
+
+    usb_msc::init(spawner, p.USB, FlashDisk::new(Flash::new_blocking(p.FLASH)));
+
+    // The mode is chosen once at boot from the power switch. Running with
+    // battery power off means USB powers the robot. Changing it takes a reset.
+    if !battery.power_on() {
+        // USB mode: the host owns the drive, the robot does nothing else
+        usb_msc::enable_drive();
+        led.on();
+        // Keep `led` (dropping it releases the pin, turning the LED off)
+        core::future::pending::<()>().await;
+    }
+
+    // Robot mode: a connected host sees the drive without a medium
     spawner.spawn(led_blink_task(led).unwrap());
 
     let mut display = Display::new(p.SPI0, p.PIN_2, p.PIN_3, p.PIN_0, p.PIN_1, p.DMA_CH0, Irqs)
@@ -160,7 +182,6 @@ async fn main(spawner: embassy_executor::Spawner) {
     let mut buttons = Buttons::new(p.BOOTSEL, &display);
     let mut last_pressed = None;
 
-    let mut battery = Battery::new(p.ADC, p.PIN_26);
     let encoders = encoder::Encoders::new(p.PIO0, p.PIN_12, p.PIN_13, p.PIN_8, p.PIN_9);
 
     let direction_left = Output::new(p.PIN_11, Level::Low);
