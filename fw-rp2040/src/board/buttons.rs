@@ -44,7 +44,7 @@ pub enum Event {
 ///
 /// Like `button_check()` in the official C library: a change of state is only
 /// reported if the previous event is more than [`Debouncer::debounce`] ago.
-/// Usable for anything that reads as a bool, e.g. the bump sensors.
+/// Usable for anything that reads as a bool.
 pub struct Debouncer {
     /// Minimum time between two events (default: 10 ms).
     pub debounce: Duration,
