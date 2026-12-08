@@ -25,6 +25,7 @@ mod board {
     pub mod display;
     pub mod encoder;
     pub mod motor;
+    pub mod rgb_leds;
     pub mod yellow_led;
 }
 use crate::board::{
@@ -33,6 +34,7 @@ use crate::board::{
     display::Display,
     encoder,
     motor::init_motors,
+    rgb_leds::{LED_COUNT, RgbLeds},
     yellow_led::YellowLed,
 };
 
@@ -158,6 +160,8 @@ async fn main(spawner: embassy_executor::Spawner) {
     display.flush().await.unwrap();
 
     let mut buttons = Buttons::new(p.BOOTSEL, &display);
+    let mut rgb_leds = RgbLeds::new(p.PIN_6, &mut display);
+    rgb_leds.set_brightness_all(4);
     let mut last_pressed = None;
 
     let mut battery = Battery::new(p.ADC, p.PIN_26);
@@ -218,6 +222,13 @@ async fn main(spawner: embassy_executor::Spawner) {
             draw_buttons(&mut display, pressed, last_pressed);
             // 1 KiB at 20 MHz SPI: roughly 0.5 ms, the ticker catches up afterwards
             let _ = display.flush().await;
+
+            // Rotating rainbow on the RGB LEDs, one full turn every 3.6 s
+            let hue = (tick / 10 % 360) as u16;
+            for led in 0..LED_COUNT {
+                rgb_leds.set_hsv(led, hue + (led * 360 / LED_COUNT) as u16, 255, 255);
+            }
+            rgb_leds.show(&mut display);
         }
         tick += 1;
 
