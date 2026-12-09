@@ -5,7 +5,7 @@
 | GP0 | Display D/C + Button C (shared)|SD Card SPI0 RX | **Button C** | **Button C** | SD Card SPI0 RX | 
 | GP1 | Display Reset|SD Card SPI0 CSn | SD Card SPI0 CSn | SD Card SPI0 CSn | SD Card SPI0 CSn |
 | GP2 | Display clock|SD Card SPI0 SCK | SD Card SPI0 SCK | SD Card SPI0 SCK | SD Card SPI0 SCK |
-| GP3 | Display data / RGB LED data|SD Card SPI0 TX | SD Card SPI0 TX | SD Card SPI0 TX | SD Card SPI0 TX |
+| GP3 | Display data + RGB LED data (shared)|SD Card SPI0 TX | SD Card SPI0 TX | SD Card SPI0 TX | SD Card SPI0 TX |
 | GP4 | IMU SDA|IMU SDA | IMU SDA | IMU SDA | IMU SDA |
 | GP5 | IMU SCL|IMU SCL | IMU SCL | IMU SCL | IMU SCL |
 | GP6 | RGB LED clock|- | - | - | - |
