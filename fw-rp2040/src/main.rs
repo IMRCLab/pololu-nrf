@@ -22,6 +22,7 @@ use panic_halt as _;
 mod board {
     pub mod battery;
     pub mod buttons;
+    pub mod buzzer;
     pub mod display;
     pub mod encoder;
     pub mod motor;
@@ -30,6 +31,7 @@ mod board {
 use crate::board::{
     battery::Battery,
     buttons::{Buttons, Event},
+    buzzer::Buzzer,
     display::Display,
     encoder,
     motor::init_motors,
@@ -160,6 +162,10 @@ async fn main(spawner: embassy_executor::Spawner) {
     let mut buttons = Buttons::new(p.BOOTSEL, &display);
     let mut last_pressed = None;
 
+    // startup jingle, advanced by `buzzer.update()` in the main loop
+    let mut buzzer = Buzzer::new(p.PWM_SLICE3, p.PIN_7);
+    buzzer.play_in_background("!T240 L8 V1 ceg>c");
+
     let mut battery = Battery::new(p.ADC, p.PIN_26);
     let encoders = encoder::Encoders::new(p.PIO0, p.PIN_12, p.PIN_13, p.PIN_8, p.PIN_9);
 
@@ -195,6 +201,7 @@ async fn main(spawner: embassy_executor::Spawner) {
     let mut tick: u64 = 0;
     loop {
         ticker.next().await;
+        buzzer.update();
         if tick.is_multiple_of(BUTTON_PERIOD_MS / LOOP_PERIOD_MS) {
             // Button C must be read between display transfers (shared D/C pin)
             let events = [
@@ -205,6 +212,12 @@ async fn main(spawner: embassy_executor::Spawner) {
             for (name, event) in events {
                 if event == Some(Event::Pressed) {
                     last_pressed = Some(name);
+                    // a short tone per button
+                    buzzer.play_in_background(match name {
+                        'A' => "!L16 V1 c",
+                        'B' => "!L16 V1 e",
+                        _ => "!L16 V1 g",
+                    });
                 }
             }
         }
