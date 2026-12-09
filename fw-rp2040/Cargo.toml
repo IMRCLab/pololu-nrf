@@ -14,5 +14,6 @@ embassy-time = "0.5.1"
 embedded-graphics = "0.8.2"
 embedded-hal = "1.0.0"
 embedded-hal-bus = { version = "0.3", features = ["async"] }
+fixed = "1.29"
 oled_async = { version = "0.2.1", features = ["graphics", "spi"] }
 panic-halt = "1"
