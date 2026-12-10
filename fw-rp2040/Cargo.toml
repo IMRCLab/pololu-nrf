@@ -13,9 +13,11 @@ embassy-rp = { version = "0.10.0", features = ["rp2040", "time-driver", "critica
 embassy-sync = "0.8.0"
 embassy-time = "0.5.1"
 embassy-usb = { version = "0.6.0", default-features = false }
+embedded-fatfs = { package = "deluge-embedded-fatfs", version = "0.2.1", default-features = false, features = ["lfn"] }
 embedded-graphics = "0.8.2"
 embedded-hal = "1.0.0"
 embedded-hal-bus = { version = "0.3", features = ["async"] }
+embedded-io-async = "0.7.0"
 fixed = "1.29"
 oled_async = { version = "0.2.1", features = ["graphics", "spi"] }
 panic-halt = "1"
