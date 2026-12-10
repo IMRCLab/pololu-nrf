@@ -16,6 +16,7 @@ Compared with Pololu's official [C library and MicroPython library](https://gith
 | Bump sensors | 2 IR sensors | ✅ | ✅ | ❌ |
 | IMU | LSM6DSO (accelerometer, gyro), LIS3MDL (magnetometer) | ❌ | ✅ | ❌ |
 | Robot editions | Standard / Turtle / Hyper gear ratios | ❌ | ✅ | ❌ |
+| USB drive | 14 MiB of the 16 MiB flash | ❌ | ✅ | ✅ [`storage/`](src/storage/) (see below) |
 
 ## Shared pins
 
@@ -33,6 +34,17 @@ Like the MicroPython library, `RgbLeds` stores a color (`embedded-graphics` `Rgb
 
 As in the official libraries, buttons offer `is_pressed()` (raw state) and `check()` (debounced press/release event, `Debouncer::debounce` defaults to 10 ms).
 
+# USB drive
+
+Over USB, the robot shows up as a 14 MiB drive. The power switch picks the mode at boot (press
+reset to change it):
+
+- **Robot mode**, battery power on (yellow LED blinks): the firmware runs. A connected PC sees the
+  drive without a medium.
+- **USB mode**, battery power off, powered over USB (yellow LED on): the PC reads and writes the
+  drive. Eject it before unplugging.
+
+The drive is the flash after the first 2 MiB, so it survives flashing this firmware. Format it on the PC (FAT) before first use.
 ## Buzzer
 
 `Buzzer` follows the MicroPython driver and Pololu's C/C++ [buzzer library](https://github.com/pololu/pololu-buzzer-arduino), and understands the same music strings (e.g. `"!T240 L8 MS a gafaeada c+adaeafa"`; the syntax is documented in [`board/buzzer.rs`](src/board/buzzer.rs)). Volumes are 0–15 and map to the MicroPython duty-cycle table; frequencies are clamped to 40 Hz–10 kHz as in the C library.
