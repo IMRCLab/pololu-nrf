@@ -77,17 +77,31 @@ async fn forward_task(mut class: CdcAcmClass<'static, UsbDriver>) {
 /// `lqi=187 seq=12 dst=0xffff src=0x0001 payload=...\r\n`
 /// (`lqi=` only in `rx` builds: sent frames have no LQI). Foreign frames: one short notice.
 async fn forward(class: &mut CdcAcmClass<'static, UsbDriver>) -> Result<(), EndpointError> {
+    let mut batch = [0u8; BATCH_LEN];
     loop {
-        let packet = FRAMES.receive().await;
-        let mut line = Line::new();
-        format_frame(&packet, &mut line);
+        // Wait for one frame, then add all queued frames whose lines fit
+        let mut packet = FRAMES.receive().await;
+        let mut len = 0;
+        loop {
+            let mut line = Line::new();
+            format_frame(&packet, &mut line);
+            batch[len..len + line.len].copy_from_slice(line.as_bytes());
+            len += line.len;
+            if len + LINE_LEN > BATCH_LEN {
+                break;
+            }
+            match FRAMES.try_receive() {
+                Ok(next) => packet = next,
+                Err(_) => break,
+            }
+        }
 
-        // A line can be longer than one USB packet: send it in chunks
-        for chunk in line.as_bytes().chunks(MAX_PACKET as usize) {
+        // Lines may be split across packets, the host joins them again
+        for chunk in batch[..len].chunks(MAX_PACKET as usize) {
             class.write_packet(chunk).await?;
         }
         // A full last packet means "more data follows": an empty packet ends the transfer
-        if line.len.is_multiple_of(MAX_PACKET as usize) {
+        if len.is_multiple_of(MAX_PACKET as usize) {
             class.write_packet(&[]).await?;
         }
     }
@@ -127,6 +141,10 @@ fn format_frame(packet: &Packet, line: &mut Line) {
 /// Longest line: "lqi=255 seq=255 dst=0xffff src=0xffff payload=" (46)
 /// + 116 payload bytes in hex (232) + "\r\n" (2) = 280.
 const LINE_LEN: usize = 280;
+
+/// Bytes sent in one USB transfer (at least one full line). One packet per line
+/// only gets ~380 lines/s to the host, so all queued lines are packed together.
+const BATCH_LEN: usize = 8 * MAX_PACKET as usize;
 
 /// Fixed-size text buffer
 struct Line {
