@@ -10,8 +10,8 @@ Compared with Pololu's official [C library and MicroPython library](https://gith
 | Encoders | Quadrature, read by PIO | ❌ | ✅ | ✅ [`board/encoder.rs`](src/board/encoder.rs) |
 | Battery voltage | ADC on GP26 (1/11 divider) | ✅ | ✅ | ✅ [`board/battery.rs`](src/board/battery.rs) |
 | Buttons A, B, C | 3 pushbuttons on shared pins (see below) | ✅ | ✅ | ✅ [`board/buttons.rs`](src/board/buttons.rs) |
-| RGB LEDs | 6× APA102-compatible | ✅ | ✅ | ❌ |
-| Buzzer | PWM | ❌ | ✅ | ❌ |
+| RGB LEDs | 6× APA102-compatible (SPI0, shares data with the display) | ✅ | ✅ | ✅ [`board/rgb_leds.rs`](src/board/rgb_leds.rs) |
+| Buzzer | PWM on GP7 (slice 3, channel B) | ❌ | ✅ | ✅ [`board/buzzer.rs`](src/board/buzzer.rs) |
 | Line sensors | 5 IR reflectance sensors | ✅ | ✅ | ❌ |
 | Bump sensors | 2 IR sensors | ✅ | ✅ | ❌ |
 | IMU | LSM6DSO (accelerometer, gyro), LIS3MDL (magnetometer) | ❌ | ✅ | ❌ |
@@ -27,7 +27,10 @@ Some pins serve two functions. The drivers handle this as follows:
 | GP25 | Yellow LED (output) + Button A | `YellowLed` owns the pin. `ButtonA` disables the output for ~2 µs to sample the pin (the LED goes dark meanwhile). |
 | QSPI_SS | Flash chip select + Button B (BOOTSEL) | `ButtonB` owns the `BOOTSEL` peripheral and uses `embassy_rp::bootsel`, which runs from RAM and pauses core 1 and flash DMA while reading. |
 | GP0 | Display D/C (output) + Button C | `Display` owns the pin. `ButtonC` enables the pull-up and disables the output for ~2 µs to sample; reading requires `&Display`, so it cannot happen during a display transfer. |
+| GP3 | Display data + RGB LED data (both SPI0 TX) | `Display` owns SPI0 with GP2 as its clock. The LEDs have their own clock pin (GP6), so each device ignores data sent to the other. `RgbLeds::show` requires `&mut Display`, parks GP2 low, routes the SPI0 clock to GP6 for the ~15 µs LED write, and switches back. |
 | GP26 | Battery ADC + line sensor emitter control | `Battery` owns the pin. Not yet shared: once line sensors are supported, read the battery only when no line sensor reading is in progress. |
+
+Like the MicroPython library, `RgbLeds` stores a color (`embedded-graphics` `Rgb888`, or HSV via `set_hsv`) and a global brightness (0–31) per LED; `show()` sends them. Index 0 is LED A.
 
 As in the official libraries, buttons offer `is_pressed()` (raw state) and `check()` (debounced press/release event, `Debouncer::debounce` defaults to 10 ms).
 
@@ -42,6 +45,20 @@ reset to change it):
   drive. Eject it before unplugging.
 
 The drive is the flash after the first 2 MiB, so it survives flashing this firmware. Format it on the PC (FAT) before first use.
+## Buzzer
+
+`Buzzer` follows the MicroPython driver and Pololu's C/C++ [buzzer library](https://github.com/pololu/pololu-buzzer-arduino), and understands the same music strings (e.g. `"!T240 L8 MS a gafaeada c+adaeafa"`; the syntax is documented in [`board/buzzer.rs`](src/board/buzzer.rs)). Volumes are 0–15 and map to the MicroPython duty-cycle table; frequencies are clamped to 40 Hz–10 kHz as in the C library.
+
+| Method | Behavior |
+|---|---|
+| `play_frequency(hz, volume)`, `play_note(note, volume)`, `on()` | Start a tone that lasts until `off()` |
+| `play_tone(hz, duration, volume).await`, `beep().await` | Play a tone for a given time |
+| `play(music).await` | Play a music string and return when it is done |
+| `play_in_background(music)` + `update()` | Start a music string without blocking; call `update()` about every millisecond (like the C library's `PLAY_CHECK` mode). It returns each `Note` as it starts, taking the place of the MicroPython callback. `is_playing()` and `off()` work as in MicroPython. |
+
+`Melody` parses a music string into `Note`s (note number, duration, volume and beat position, matching the `notes`, `durations`, `volumes` and `beats` lists of the MicroPython driver) one at a time, without allocating.
+
+The demo in `main.rs` plays a startup jingle and a short tone for each button press.
 
 # Building and flashing
 

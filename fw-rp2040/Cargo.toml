@@ -16,6 +16,7 @@ embassy-usb = { version = "0.6.0", default-features = false }
 embedded-graphics = "0.8.2"
 embedded-hal = "1.0.0"
 embedded-hal-bus = { version = "0.3", features = ["async"] }
+fixed = "1.29"
 oled_async = { version = "0.2.1", features = ["graphics", "spi"] }
 panic-halt = "1"
 # Cortex-M0+ has no atomic CAS: static_cell needs the critical-section fallback
