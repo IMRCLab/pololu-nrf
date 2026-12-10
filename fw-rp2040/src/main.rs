@@ -192,7 +192,6 @@ async fn main(spawner: embassy_executor::Spawner) {
     let mut buzzer = Buzzer::new(p.PWM_SLICE3, p.PIN_7);
     buzzer.play_in_background("!T240 L8 V1 ceg>c");
 
-    let mut battery = Battery::new(p.ADC, p.PIN_26);
     let encoders = encoder::Encoders::new(p.PIO0, p.PIN_12, p.PIN_13, p.PIN_8, p.PIN_9);
 
     let direction_left = Output::new(p.PIN_11, Level::Low);
