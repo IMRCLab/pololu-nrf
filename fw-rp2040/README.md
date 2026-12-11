@@ -12,8 +12,8 @@ Compared with Pololu's official [C library and MicroPython library](https://gith
 | Buttons A, B, C | 3 pushbuttons on shared pins (see below) | ✅ | ✅ | ✅ [`board/buttons.rs`](src/board/buttons.rs) |
 | RGB LEDs | 6× APA102-compatible (SPI0, shares data with the display) | ✅ | ✅ | ✅ [`board/rgb_leds.rs`](src/board/rgb_leds.rs) |
 | Buzzer | PWM on GP7 (slice 3, channel B) | ❌ | ✅ | ✅ [`board/buzzer.rs`](src/board/buzzer.rs) |
-| Line sensors | 5 IR reflectance sensors | ✅ | ✅ | ❌ |
-| Bump sensors | 2 IR sensors | ✅ | ✅ | ❌ |
+| Line sensors | 5 IR reflectance sensors, read by PIO | ✅ | ✅ | ✅ [`board/ir_sensors.rs`](src/board/ir_sensors.rs) |
+| Bump sensors | 2 IR sensors, read by PIO | ✅ | ✅ | ✅ [`board/ir_sensors.rs`](src/board/ir_sensors.rs) |
 | IMU | LSM6DSO (accelerometer, gyro), LIS3MDL (magnetometer) | ❌ | ✅ | ❌ |
 | Robot editions | Standard / Turtle / Hyper gear ratios | ❌ | ✅ | ❌ |
 | USB drive | 14 MiB of the 16 MiB flash | ❌ | ✅ | ✅ [`storage/`](src/storage/) (see below) |
@@ -28,11 +28,29 @@ Some pins serve two functions. The drivers handle this as follows:
 | QSPI_SS | Flash chip select + Button B (BOOTSEL) | `ButtonB` owns the `BOOTSEL` peripheral and uses `embassy_rp::bootsel`, which runs from RAM and pauses core 1 and flash DMA while reading. |
 | GP0 | Display D/C (output) + Button C | `Display` owns the pin. `ButtonC` enables the pull-up and disables the output for ~2 µs to sample; reading requires `&Display`, so it cannot happen during a display transfer. |
 | GP3 | Display data + RGB LED data (both SPI0 TX) | `Display` owns SPI0 with GP2 as its clock. The LEDs have their own clock pin (GP6), so each device ignores data sent to the other. `RgbLeds::show` requires `&mut Display`, parks GP2 low, routes the SPI0 clock to GP6 for the ~15 µs LED write, and switches back. |
-| GP26 | Battery ADC + line sensor emitter control | `Battery` owns the pin. Not yet shared: once line sensors are supported, read the battery only when no line sensor reading is in progress. |
+| GP26 | Battery ADC + line sensor emitter control | `Battery` owns the pin. A line sensor reading drives it high (emitters on) from `start_read()` (or the start of `read()`) until `read()` returns, then restores the ADC configuration. Battery and IR sensors share one lock: `Battery::millivolts().await` waits while `read()` is measuring (~1.1 ms) and cancels a reading started by `start_read()`, which the next `read()` restarts. |
 
 Like the MicroPython library, `RgbLeds` stores a color (`embedded-graphics` `Rgb888`, or HSV via `set_hsv`) and a global brightness (0–31) per LED; `show()` sends them. Index 0 is LED A.
 
 As in the official libraries, buttons offer `is_pressed()` (raw state) and `check()` (debounced press/release event, `Debouncer::debounce` defaults to 10 ms).
+
+## Line and bump sensors
+
+`IrSensors::new` sets up PIO1 state machine 0 and splits into `line: LineSensors` and `bump: BumpSensors` (like `Buttons`). The API follows the MicroPython driver; methods that wait for the sensors are `async`:
+
+| `LineSensors` | `BumpSensors` | Behavior |
+|---|---|---|
+| `read()` | `read()` | Raw readings (0–1024 µs, higher = less light reflected), index 0 is left. About 1.1 ms, or less if `start_read()` was called earlier |
+| `start_read(emitters_on)` | `start_read(emitters_on)` | Start a reading in the background; `read()` finishes it |
+| `read_calibrated()` | | 0–1000 between the calibrated extremes |
+| `calibrate()` | `calibrate()` | Line: 10 readings, widen `cal_min`/`cal_max`; call repeatedly while sweeping over the line. Bump: 50 readings, set `threshold_min`/`threshold_max` to 140 %/160 % of the average; call once while not pressed |
+| `reset_calibration()` | `reset_calibration()` | Back to uncalibrated (line: all 0, bump: never pressed) |
+| | `left_is_pressed()`, `right_is_pressed()`, `left_changed()`, `right_changed()` | State after the latest `read()`, with hysteresis |
+| | `left.check()`, `right.check()` | Debounced press/release events, like the buttons |
+
+Line and bump sensors share the state machine and only one kind of reading runs at a time; each turns off the other's emitters. The PIO program is based on the C library's `qtr_sensor_counter.pio`, but charges the sensors itself (32 µs) so `start_read()` does not block.
+
+The demo in `main.rs` calibrates the bump sensors at startup, shows the raw line sensor readings as bars and `L`/`R` while a bumper is pressed, and beeps on each bump.
 
 # USB drive
 

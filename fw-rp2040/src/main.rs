@@ -26,6 +26,7 @@ mod board {
     pub mod buzzer;
     pub mod display;
     pub mod encoder;
+    pub mod ir_sensors;
     pub mod motor;
     pub mod rgb_leds;
     pub mod yellow_led;
@@ -41,6 +42,7 @@ use crate::board::{
     buzzer::Buzzer,
     display::Display,
     encoder,
+    ir_sensors::{IrSensors, LINE_SENSOR_COUNT, TIMEOUT},
     motor::init_motors,
     rgb_leds::{LED_COUNT, RgbLeds},
     yellow_led::YellowLed,
@@ -129,6 +131,36 @@ fn draw_status(display: &mut Display, battery_millivolts: u32, (left, right): (i
     }
 }
 
+/// Draws the raw line sensor readings as bars (taller = darker surface) and
+/// the bump sensor states (`L`/`R` while pressed) into the frame buffer,
+/// below the title, between y = 12 and y = 31.
+fn draw_ir_sensors(display: &mut Display, line: [u16; LINE_SENSOR_COUNT], bump: [bool; 2]) {
+    const TOP: i32 = 12;
+    const HEIGHT: u32 = 19;
+    let style = MonoTextStyle::new(&FONT_6X10, BinaryColor::On);
+    Rectangle::new(Point::new(0, TOP), Size::new(128, HEIGHT + 1))
+        .into_styled(PrimitiveStyle::with_fill(BinaryColor::Off))
+        .draw(&mut **display)
+        .unwrap();
+    for (i, &value) in line.iter().enumerate() {
+        let height = u32::from(value.min(TIMEOUT)) * HEIGHT / u32::from(TIMEOUT);
+        Rectangle::new(
+            Point::new(24 + 12 * i as i32, TOP + (HEIGHT - height) as i32),
+            Size::new(8, height.max(1)),
+        )
+        .into_styled(PrimitiveStyle::with_fill(BinaryColor::On))
+        .draw(&mut **display)
+        .unwrap();
+    }
+    for (x, label, pressed) in [(4, "L", bump[0]), (118, "R", bump[1])] {
+        if pressed {
+            Text::with_baseline(label, Point::new(x, TOP + 5), style, Baseline::Top)
+                .draw(&mut **display)
+                .unwrap();
+        }
+    }
+}
+
 /// Draws the current button states and the last pressed button into the
 /// bottom line of the frame buffer, e.g. `Btn: A-C  Last: C`.
 fn draw_buttons(display: &mut Display, pressed: [bool; 3], last: Option<char>) {
@@ -159,7 +191,7 @@ async fn main(spawner: embassy_executor::Spawner) {
 
     // The mode is chosen once at boot from the power switch. Running with
     // battery power off means USB powers the robot. Changing it takes a reset.
-    if !battery.power_on() {
+    if !battery.power_on().await {
         // USB mode: the host owns the drive, the robot does nothing else
         usb_msc::enable_drive();
         led.on();
@@ -178,9 +210,6 @@ async fn main(spawner: embassy_executor::Spawner) {
     Text::with_baseline("Hello World!", Point::new(0, 0), style, Baseline::Top)
         .draw(&mut *display)
         .unwrap();
-    Text::with_baseline("Pololu 3pi+ 2040", Point::new(0, 16), style, Baseline::Top)
-        .draw(&mut *display)
-        .unwrap();
     display.flush().await.unwrap();
 
     let mut buttons = Buttons::new(p.BOOTSEL, &display);
@@ -191,6 +220,17 @@ async fn main(spawner: embassy_executor::Spawner) {
     // startup jingle, advanced by `buzzer.update()` in the main loop
     let mut buzzer = Buzzer::new(p.PWM_SLICE3, p.PIN_7);
     buzzer.play_in_background("!T240 L8 V1 ceg>c");
+
+    // Calibrate the bump sensors while the bumpers are not pressed. The line
+    // sensors are shown uncalibrated (raw).
+    let IrSensors {
+        line: mut line_sensors,
+        bump: mut bump_sensors,
+    } = IrSensors::new(
+        p.PIO1, p.PIN_16, p.PIN_17, p.PIN_18, p.PIN_19, p.PIN_20, p.PIN_21, p.PIN_22, p.PIN_23,
+    );
+    bump_sensors.calibrate().await;
+    let mut line = [0; LINE_SENSOR_COUNT];
 
     let encoders = encoder::Encoders::new(p.PIO0, p.PIN_12, p.PIN_13, p.PIN_8, p.PIN_9);
 
@@ -215,9 +255,11 @@ async fn main(spawner: embassy_executor::Spawner) {
 
     motors.stop();
 
-    // test spin; the display shows battery voltage, encoder counts and buttons
+    // test spin; the display shows battery voltage, line and bump sensors,
+    // encoder counts and buttons
     const LOOP_PERIOD_MS: u64 = 1;
     const BUTTON_PERIOD_MS: u64 = 10;
+    const IR_PERIOD_MS: u64 = 10;
     const DISPLAY_PERIOD_MS: u64 = 100;
     let mut ticker = Ticker::every(Duration::from_millis(LOOP_PERIOD_MS));
     let mut speed: f32 = 0.0;
@@ -246,14 +288,35 @@ async fn main(spawner: embassy_executor::Spawner) {
                 }
             }
         }
+        if tick.is_multiple_of(IR_PERIOD_MS / LOOP_PERIOD_MS) {
+            // Each reading takes about 1.1 ms, the ticker catches up afterwards
+            line = line_sensors.read().await;
+            bump_sensors.read().await;
+            for (bump, note) in [
+                (&mut bump_sensors.left, "!L16 V1 a"),
+                (&mut bump_sensors.right, "!L16 V1 b"),
+            ] {
+                if bump.check() == Some(Event::Pressed) {
+                    buzzer.play_in_background(note);
+                }
+            }
+        }
         if tick.is_multiple_of(DISPLAY_PERIOD_MS / LOOP_PERIOD_MS) {
             let pressed = [
                 buttons.a.is_pressed(),
                 buttons.b.is_pressed(),
                 buttons.c.is_pressed(&display),
             ];
-            draw_status(&mut display, battery.millivolts(), encoders.counts());
+            draw_status(&mut display, battery.millivolts().await, encoders.counts());
             draw_buttons(&mut display, pressed, last_pressed);
+            draw_ir_sensors(
+                &mut display,
+                line,
+                [
+                    bump_sensors.left_is_pressed(),
+                    bump_sensors.right_is_pressed(),
+                ],
+            );
             // 1 KiB at 20 MHz SPI: roughly 0.5 ms, the ticker catches up afterwards
             let _ = display.flush().await;
 
