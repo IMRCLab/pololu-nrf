@@ -35,8 +35,10 @@ cd ../tools/ble-dfu && python3 -m venv .venv && .venv/bin/pip install bleak adaf
 ```bash
 cargo run --release --config 'target.thumbv7em-none-eabihf.runner="./ota.sh"'
 ```
+or choose the runner in .cargo/config.toml
 
-[`ota.sh`](ota.sh) packages the ELF with `adafruit-nrfutil` and sends it with `ble_dfu.py`.
+[`ota.sh`](ota.sh) packages the ELF with `adafruit-nrfutil` and sends it with `ble_dfu.py`,
+to every board in OTA mode, one after another.
 
 The new firmware must keep `ota_on_reset_button`, otherwise only UF2 works afterwards.
 To restart without entering OTA mode, unplug the power.

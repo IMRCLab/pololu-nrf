@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Flashes an application over BLE to a Nordic bootloader in legacy DFU mode,
-e.g. the XIAO nRF52840's bootloader advertising as "AdaDFU".
+e.g. the XIAO nRF52840's bootloader advertising as "AdaDFU". Flashes every such board
+it finds, one after another.
 
 Package the firmware first:
   adafruit-nrfutil dfu genpkg --dev-type 0x0052 --application app.hex app.zip
@@ -35,6 +36,7 @@ APPLICATION = 0x04  # image type for START
 
 CHUNK = 20  # bytes per write: fits the default BLE packet
 RECEIPT_EVERY = 10  # chunks between receipts: our flow control
+SCAN_S = 5  # how long to look for boards
 
 
 def load(path):
@@ -110,23 +112,34 @@ async def flash(device, image, init):
 async def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("package", help="zip from adafruit-nrfutil dfu genpkg")
-    parser.add_argument("-a", "--address", help="device address (default: first device named --name)")
+    parser.add_argument("-a", "--address", nargs="+", help="device addresses (default: every device named --name)")
     parser.add_argument("-n", "--name", default="AdaDFU", help="advertised name to look for")
     args = parser.parse_args()
 
     image, init = load(args.package)
     print(f"{args.package}: {len(image)} bytes, init packet {len(init)} bytes")
 
-    device = args.address
-    if device is None:
+    devices = args.address
+    if devices is None:
         print(f"scanning for {args.name} ...")
-        device = await BleakScanner.find_device_by_name(args.name, timeout=15)
-        if device is None:
+        found = await BleakScanner.discover(timeout=SCAN_S)
+        devices = sorted(d.address for d in found if d.name == args.name)
+        if not devices:
             raise SystemExit(f"no {args.name} found: press reset once to enter OTA mode")
-        print(f"found {device.address}")
+        print(f"found {len(devices)}: {' '.join(devices)}")
 
-    await flash(device, image, init)
-    print("done")
+    failed = []
+    for address in devices:
+        print(f"--- {address}")
+        try:
+            await flash(address, image, init)
+        except Exception as e:
+            print(f"\nfailed: {e}")
+            failed.append(address)
+
+    print(f"done: {len(devices) - len(failed)}/{len(devices)} flashed")
+    if failed:
+        raise SystemExit(f"failed: {' '.join(failed)} (still in OTA mode: run again with -a)")
 
 
 if __name__ == "__main__":
