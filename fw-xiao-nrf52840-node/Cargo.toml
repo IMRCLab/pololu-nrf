@@ -1,5 +1,5 @@
 [package]
-name = "fw-xiao-blink"
+name = "fw-xiao-nrf52840-node"
 version = "0.1.0"
 edition = "2024"
 

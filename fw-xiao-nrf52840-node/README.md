@@ -29,20 +29,14 @@ OTA mode (it checks the reset reason, see `ota_on_reset_button` in
 cd ../tools/ble-dfu && python3 -m venv .venv && .venv/bin/pip install bleak adafruit-nrfutil
 ```
 
-2. Build and make a DFU package:
+2. Press reset once: the bootloader advertises as `AdaDFU`.
+3. Build and flash over the PC's Bluetooth; the board restarts with the new firmware:
 
 ```bash
-cargo build --release
-rust-objcopy -O ihex target/thumbv7em-none-eabihf/release/fw-xiao-blink blink.hex
-../tools/ble-dfu/.venv/bin/adafruit-nrfutil dfu genpkg --dev-type 0x0052 --application blink.hex blink.zip
+cargo run --release --config 'target.thumbv7em-none-eabihf.runner="./ota.sh"'
 ```
 
-3. Press reset once: the bootloader advertises as `AdaDFU`.
-4. Flash over the PC's Bluetooth; the board restarts with the new firmware:
-
-```bash
-../tools/ble-dfu/.venv/bin/python ../tools/ble-dfu/ble_dfu.py blink.zip
-```
+[`ota.sh`](ota.sh) packages the ELF with `adafruit-nrfutil` and sends it with `ble_dfu.py`.
 
 The new firmware must keep `ota_on_reset_button`, otherwise only UF2 works afterwards.
 To restart without entering OTA mode, unplug the power.

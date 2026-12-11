@@ -9,3 +9,4 @@ rustflags = [
 ]
 
 runner = "./flash.sh"
+# runner = "./ota.sh"
