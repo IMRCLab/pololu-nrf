@@ -7,8 +7,9 @@ use embassy_rp::bind_interrupts;
 use embassy_rp::dma;
 use embassy_rp::flash::Flash;
 use embassy_rp::gpio::{Level, Output};
-use embassy_rp::peripherals::DMA_CH0;
-use embassy_time::{Duration, Ticker, Timer};
+use embassy_rp::i2c::{self, I2c};
+use embassy_rp::peripherals::{DMA_CH0, I2C0};
+use embassy_time::{Duration, Instant, Ticker, Timer};
 use embedded_graphics::{
     mono_font::{MonoTextStyle, ascii::FONT_6X10},
     pixelcolor::BinaryColor,
@@ -26,6 +27,7 @@ mod board {
     pub mod buzzer;
     pub mod display;
     pub mod encoder;
+    pub mod imu;
     pub mod motor;
     pub mod rgb_leds;
     pub mod yellow_led;
@@ -41,6 +43,7 @@ use crate::board::{
     buzzer::Buzzer,
     display::Display,
     encoder,
+    imu::{attitude_task, imu_task, latest_attitude},
     motor::init_motors,
     rgb_leds::{LED_COUNT, RgbLeds},
     yellow_led::YellowLed,
@@ -49,6 +52,7 @@ use crate::storage::{flash_disk::FlashDisk, usb_msc};
 
 bind_interrupts!(struct Irqs {
     DMA_IRQ_0 => dma::InterruptHandler<DMA_CH0>;
+    I2C0_IRQ => i2c::InterruptHandler<I2C0>;
 });
 
 #[embassy_executor::task]
@@ -175,13 +179,21 @@ async fn main(spawner: embassy_executor::Spawner) {
         .unwrap();
 
     let style = MonoTextStyle::new(&FONT_6X10, BinaryColor::On);
-    Text::with_baseline("Hello World!", Point::new(0, 0), style, Baseline::Top)
-        .draw(&mut *display)
-        .unwrap();
-    Text::with_baseline("Pololu 3pi+ 2040", Point::new(0, 16), style, Baseline::Top)
+    // Keep the right side of the top row free for the battery voltage.
+    Text::with_baseline("3pi+ 2040", Point::new(0, 0), style, Baseline::Top)
         .draw(&mut *display)
         .unwrap();
     display.flush().await.unwrap();
+
+    let i2c = I2c::new_async(
+        p.I2C0,
+        p.PIN_5, // SCL
+        p.PIN_4, // SDA
+        Irqs,
+        Default::default(),
+    );
+    spawner.spawn(imu_task(i2c).unwrap());
+    spawner.spawn(attitude_task().unwrap());
 
     let mut buttons = Buttons::new(p.BOOTSEL, &display);
     let mut rgb_leds = RgbLeds::new(p.PIN_6, &mut display);
@@ -247,6 +259,29 @@ async fn main(spawner: embassy_executor::Spawner) {
             }
         }
         if tick.is_multiple_of(DISPLAY_PERIOD_MS / LOOP_PERIOD_MS) {
+            Rectangle::new(Point::new(0, 16), Size::new(128, 10))
+                .into_styled(PrimitiveStyle::with_fill(BinaryColor::Off))
+                .draw(&mut *display)
+                .unwrap();
+
+            let imu_text = match latest_attitude().await {
+                Some(attitude)
+                    if Instant::now().duration_since(attitude.timestamp)
+                        <= Duration::from_millis(100) =>
+                {
+                    format(format_args!(
+                        "R:{:.0} P:{:.0} Y:{:.0}",
+                        attitude.roll_deg, attitude.pitch_deg, attitude.yaw_deg,
+                    ))
+                }
+                Some(_) => format(format_args!("RPY: stale")),
+                None => format(format_args!("RPY: waiting")),
+            };
+
+            Text::with_baseline(imu_text.as_str(), Point::new(0, 16), style, Baseline::Top)
+                .draw(&mut *display)
+                .unwrap();
+
             let pressed = [
                 buttons.a.is_pressed(),
                 buttons.b.is_pressed(),
