@@ -1,13 +1,18 @@
 //! Drive (FAT volume) in the flash after the firmware
 //!
-//! Flash is erased in 4 KiB sectors, but USB writes 512-byte blocks. Writes
-//! therefore go to a one-sector cache that is written to flash when another
-//! sector is touched or on `flush()`.
+//! Flash is erased in 4 KiB sectors, but USB and the FAT library write smaller
+//! pieces. Writes therefore go to a one-sector cache that is written to flash
+//! when another sector is touched or on `flush()`. Formatting erases flash
+//! directly ([`FlashDisk::erase`]).
 
 use embassy_rp::flash::{self, Blocking, ERASE_SIZE, PAGE_SIZE};
 use embassy_rp::peripherals::FLASH;
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::mutex::Mutex;
+use embedded_fatfs::{DefaultTimeProvider, FileSystem, FsOptions, LossyOemCpConverter};
+use embedded_io_async::{ErrorKind, ErrorType, Read, Seek, SeekFrom, Write};
+
+use super::flash_erase;
 
 /// Flash chip size of the 3pi+ 2040
 pub const FLASH_SIZE: usize = 16 * 1024 * 1024;
@@ -25,8 +30,18 @@ const _: () = assert!((DISK_OFFSET as usize).is_multiple_of(SECTOR_SIZE));
 
 pub type Flash = flash::Flash<'static, FLASH, Blocking, FLASH_SIZE>;
 
-/// The drive, shared by the USB tasks
+/// The drive, shared between USB and the firmware
 pub type SharedDisk = Mutex<CriticalSectionRawMutex, FlashDisk>;
+
+/// FAT filesystem on the drive, as used by the firmware
+pub type Fs<'a> = FileSystem<DiskStream<'a>, DefaultTimeProvider, LossyOemCpConverter>;
+
+pub type FsError = embedded_fatfs::Error<ErrorKind>;
+
+/// Mounts the FAT filesystem on the drive
+pub async fn mount(disk: &mut FlashDisk) -> Result<Fs<'_>, FsError> {
+    FileSystem::new(DiskStream::new(disk), FsOptions::new()).await
+}
 
 pub struct FlashDisk {
     flash: Flash,
@@ -103,6 +118,28 @@ impl FlashDisk {
         Ok(())
     }
 
+    /// Erases `len` bytes at drive offset `offset` (multiples of 4 KiB),
+    /// bypassing the cache. Aligned 64 KiB blocks use the fast block erase.
+    pub fn erase(&mut self, offset: u32, len: u32) -> Result<(), flash::Error> {
+        check_range(offset, len as usize)?;
+        self.drop_cached(offset, len)?;
+        let start = DISK_OFFSET + offset;
+        flash_erase::erase(&mut self.flash, start, start + len)
+    }
+
+    /// Writes out and forgets the cached sector if it overlaps `len` bytes at
+    /// drive offset `offset`
+    fn drop_cached(&mut self, offset: u32, len: u32) -> Result<(), flash::Error> {
+        if let Some(sector) = self.cached {
+            let start = sector * SECTOR_SIZE as u32;
+            if start < offset + len && offset < start + SECTOR_SIZE as u32 {
+                self.flush()?;
+                self.cached = None;
+            }
+        }
+        Ok(())
+    }
+
     fn flash_matches_cache(&mut self, base: u32) -> Result<bool, flash::Error> {
         let mut page = [0; PAGE_SIZE];
         for (i, cached) in self.cache.as_chunks::<PAGE_SIZE>().0.iter().enumerate() {
@@ -129,4 +166,66 @@ fn split(pos: u32, len: usize) -> (u32, usize, usize) {
     let sector = pos / SECTOR_SIZE as u32;
     let start = pos as usize % SECTOR_SIZE;
     (sector, start, len.min(SECTOR_SIZE - start))
+}
+
+/// Byte stream over the drive, for the FAT library
+pub struct DiskStream<'a> {
+    disk: &'a mut FlashDisk,
+    pos: u64,
+}
+
+impl<'a> DiskStream<'a> {
+    pub fn new(disk: &'a mut FlashDisk) -> Self {
+        Self { disk, pos: 0 }
+    }
+
+    /// Bytes from the current position to the end of the drive, at most `len`
+    fn available(&self, len: usize) -> usize {
+        len.min((DISK_SIZE as u64).saturating_sub(self.pos) as usize)
+    }
+}
+
+impl ErrorType for DiskStream<'_> {
+    type Error = ErrorKind;
+}
+
+impl Read for DiskStream<'_> {
+    async fn read(&mut self, buf: &mut [u8]) -> Result<usize, Self::Error> {
+        let n = self.available(buf.len());
+        self.disk
+            .read(self.pos as u32, &mut buf[..n])
+            .map_err(|_| ErrorKind::Other)?;
+        self.pos += n as u64;
+        Ok(n)
+    }
+}
+
+impl Write for DiskStream<'_> {
+    async fn write(&mut self, buf: &[u8]) -> Result<usize, Self::Error> {
+        let n = self.available(buf.len());
+        if n == 0 && !buf.is_empty() {
+            return Err(ErrorKind::WriteZero);
+        }
+        self.disk
+            .write(self.pos as u32, &buf[..n])
+            .map_err(|_| ErrorKind::Other)?;
+        self.pos += n as u64;
+        Ok(n)
+    }
+
+    async fn flush(&mut self) -> Result<(), Self::Error> {
+        self.disk.flush().map_err(|_| ErrorKind::Other)
+    }
+}
+
+impl Seek for DiskStream<'_> {
+    async fn seek(&mut self, pos: SeekFrom) -> Result<u64, Self::Error> {
+        let new = match pos {
+            SeekFrom::Start(p) => Some(p),
+            SeekFrom::End(d) => (DISK_SIZE as u64).checked_add_signed(d),
+            SeekFrom::Current(d) => self.pos.checked_add_signed(d),
+        };
+        self.pos = new.ok_or(ErrorKind::InvalidInput)?;
+        Ok(self.pos)
+    }
 }

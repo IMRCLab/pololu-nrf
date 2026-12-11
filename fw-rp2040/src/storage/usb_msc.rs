@@ -47,8 +47,9 @@ static WRITTEN: Signal<CriticalSectionRawMutex, ()> = Signal::new();
 /// The host may use the drive
 static DRIVE_ENABLED: AtomicBool = AtomicBool::new(false);
 
-/// Sets up the USB device and spawns its tasks
-pub fn init(spawner: Spawner, usb: Peri<'static, USB>, disk: FlashDisk) {
+/// Sets up the USB device and spawns its tasks. Returns the drive, shared
+/// with USB.
+pub fn init(spawner: Spawner, usb: Peri<'static, USB>, disk: FlashDisk) -> &'static SharedDisk {
     static DISK: StaticCell<SharedDisk> = StaticCell::new();
     let disk = DISK.init(Mutex::new(disk));
 
@@ -87,6 +88,7 @@ pub fn init(spawner: Spawner, usb: Peri<'static, USB>, disk: FlashDisk) {
     spawner.spawn(usb_task(builder.build()).unwrap());
     spawner.spawn(msc_task(UsbDisk(disk), ep_in, ep_out, BOT_BUF.take()).unwrap());
     spawner.spawn(idle_flush_task(disk).unwrap());
+    disk
 }
 
 /// Offers the drive to the host (drive mode). The firmware must not use the
