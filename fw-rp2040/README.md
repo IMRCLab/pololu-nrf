@@ -58,7 +58,18 @@ The drive is the flash after the first 2 MiB, so it survives flashing this firmw
 
 `Melody` parses a music string into `Note`s (note number, duration, volume and beat position, matching the `notes`, `durations`, `volumes` and `beats` lists of the MicroPython driver) one at a time, without allocating.
 
-The demo in `main.rs` plays a startup jingle and a short tone for each button press.
+The firmware plays a startup jingle, and the demo menu plays a short tone for each button press.
+
+# Demos
+
+In robot mode, the display shows a menu of demos, like the program menu of the MicroPython firmware: **A** moves the selection up, **C** moves it down, and **B** runs the selected demo. A demo returns to the menu when it is done, or right away when **B** is pressed again. The menu then stops the motors, silences the buzzer and turns off the RGB LEDs.
+
+| Demo | What it does |
+|---|---|
+| Spin slow | After a 1 s delay, turns in place at 20 % motor power for 15 s (ramping up and winding down over 0.5 s), showing the remaining time and the encoder counts |
+| Spin fast | The same at 60 % motor power |
+
+Demos live in [`src/demos/`](src/demos/). Each is an `async fn(&mut Robot)`; [`Robot`](src/robot.rs) holds all peripherals, and `Robot::poll()` (call it about every millisecond) advances background music and returns button presses. To add a demo, write the function and add a line to the `demos!` list in [`demos/mod.rs`](src/demos/mod.rs). Text helpers for the display are in [`ui.rs`](src/ui.rs), the menu in [`menu.rs`](src/menu.rs).
 
 # Building and flashing
 
