@@ -1,13 +1,16 @@
 //! Battery voltage after the power switch (VSW)
 //!
 //! GP26 measures VSW through a 1/11 divider. The pin is shared with the line
-//! sensor emitter control: read the battery only while no line sensor reading
-//! is in progress.
+//! sensor emitter control: a reading waits for a line sensor reading in
+//! progress and cancels one started in the background, see
+//! [`ir_sensors::lock_battery_pin`].
 
 use embassy_rp::Peri;
 use embassy_rp::adc::{self, Adc};
 use embassy_rp::gpio::Pull;
 use embassy_rp::peripherals::{ADC, PIN_26};
+
+use super::ir_sensors;
 
 /// Above this, battery power is on. Measured on the 3pi+ 2040: about 5.3 V with
 /// four AAA batteries switched on, below 0.9 V when switched off or without
@@ -27,9 +30,12 @@ impl Battery {
         }
     }
 
-    /// Battery voltage after the power switch in mV, averaged over a few samples
-    pub fn millivolts(&mut self) -> u32 {
+    /// Battery voltage after the power switch in mV, averaged over a few
+    /// samples. Waits up to about 1.1 ms for a line sensor reading.
+    pub async fn millivolts(&mut self) -> u32 {
         const SAMPLES: u32 = 16;
+        // Keeps the line sensor emitters off GP26 while sampling
+        let _gp26 = ir_sensors::lock_battery_pin().await;
         let sum: u32 = (0..SAMPLES)
             .map(|_| u32::from(self.adc.blocking_read(&mut self.channel).unwrap_or(0)))
             .sum();
@@ -38,7 +44,7 @@ impl Battery {
     }
 
     /// Battery power is switched on (the board may also have USB power)
-    pub fn power_on(&mut self) -> bool {
-        self.millivolts() > POWER_ON_MILLIVOLTS
+    pub async fn power_on(&mut self) -> bool {
+        self.millivolts().await > POWER_ON_MILLIVOLTS
     }
 }
