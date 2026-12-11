@@ -1,23 +1,13 @@
 #![no_std]
 #![no_main]
 
-use core::fmt::Write as _;
-
 use embassy_rp::bind_interrupts;
 use embassy_rp::dma;
 use embassy_rp::flash::Flash;
 use embassy_rp::gpio::{Level, Output};
 use embassy_rp::peripherals::DMA_CH0;
-use embassy_time::{Duration, Ticker, Timer};
-use embedded_graphics::{
-    mono_font::{MonoTextStyle, ascii::FONT_6X10},
-    pixelcolor::BinaryColor,
-    prelude::*,
-    primitives::{PrimitiveStyle, Rectangle},
-    text::{Alignment, Baseline, Text, TextStyleBuilder},
-};
-
 use embassy_rp::pwm::{Config as PwmConfig, Pwm};
+use embassy_time::{Duration, Timer};
 use panic_halt as _;
 
 mod board {
@@ -35,16 +25,16 @@ mod storage {
     pub mod flash_disk;
     pub mod usb_msc;
 }
+mod demos;
+mod menu;
+mod robot;
+mod ui;
+
 use crate::board::{
-    battery::Battery,
-    buttons::{Buttons, Event},
-    buzzer::Buzzer,
-    display::Display,
-    encoder,
-    motor::init_motors,
-    rgb_leds::{LED_COUNT, RgbLeds},
-    yellow_led::YellowLed,
+    battery::Battery, buttons::Buttons, buzzer::Buzzer, display::Display, encoder,
+    motor::init_motors, rgb_leds::RgbLeds, yellow_led::YellowLed,
 };
+use crate::robot::Robot;
 use crate::storage::{flash_disk::FlashDisk, usb_msc};
 
 bind_interrupts!(struct Irqs {
@@ -57,95 +47,6 @@ async fn led_blink_task(mut led: YellowLed) {
         led.toggle();
         Timer::after(Duration::from_millis(500)).await;
     }
-}
-
-/// Fixed-size text buffer for formatting without an allocator.
-struct TextBuf {
-    buf: [u8; 24],
-    len: usize,
-}
-
-impl core::fmt::Write for TextBuf {
-    fn write_str(&mut self, s: &str) -> core::fmt::Result {
-        let end = self.len + s.len();
-        let dst = self.buf.get_mut(self.len..end).ok_or(core::fmt::Error)?;
-        dst.copy_from_slice(s.as_bytes());
-        self.len = end;
-        Ok(())
-    }
-}
-
-impl TextBuf {
-    fn as_str(&self) -> &str {
-        core::str::from_utf8(&self.buf[..self.len]).unwrap_or("")
-    }
-}
-
-/// Writes formatted text into a fresh [`TextBuf`].
-fn format(args: core::fmt::Arguments) -> TextBuf {
-    let mut text = TextBuf {
-        buf: [0; 24],
-        len: 0,
-    };
-    let _ = text.write_fmt(args);
-    text
-}
-
-/// Draws the battery voltage (top right corner) and the encoder counts into
-/// the frame buffer. Call [`Display::flush`] afterwards to show them.
-fn draw_status(display: &mut Display, battery_millivolts: u32, (left, right): (i32, i32)) {
-    let style = MonoTextStyle::new(&FONT_6X10, BinaryColor::On);
-    let right_top = TextStyleBuilder::new()
-        .alignment(Alignment::Right)
-        .baseline(Baseline::Top)
-        .build();
-    let clear = PrimitiveStyle::with_fill(BinaryColor::Off);
-
-    // Battery: area wide enough for "XX.XX V", rounded to 10 mV
-    Rectangle::new(Point::new(128 - 7 * 6, 0), Size::new(7 * 6, 10))
-        .into_styled(clear)
-        .draw(&mut **display)
-        .unwrap();
-    let centivolts = (battery_millivolts + 5) / 10;
-    let text = format(format_args!(
-        "{}.{:02} V",
-        centivolts / 100,
-        centivolts % 100
-    ));
-    Text::with_text_style(text.as_str(), Point::new(127, 0), style, right_top)
-        .draw(&mut **display)
-        .unwrap();
-
-    // Encoders: one line each
-    Rectangle::new(Point::new(0, 32), Size::new(128, 20))
-        .into_styled(clear)
-        .draw(&mut **display)
-        .unwrap();
-    for (y, label, count) in [(32, "L", left), (42, "R", right)] {
-        let text = format(format_args!("{label}: {count}"));
-        Text::with_baseline(text.as_str(), Point::new(0, y), style, Baseline::Top)
-            .draw(&mut **display)
-            .unwrap();
-    }
-}
-
-/// Draws the current button states and the last pressed button into the
-/// bottom line of the frame buffer, e.g. `Btn: A-C  Last: C`.
-fn draw_buttons(display: &mut Display, pressed: [bool; 3], last: Option<char>) {
-    let style = MonoTextStyle::new(&FONT_6X10, BinaryColor::On);
-    Rectangle::new(Point::new(0, 54), Size::new(128, 10))
-        .into_styled(PrimitiveStyle::with_fill(BinaryColor::Off))
-        .draw(&mut **display)
-        .unwrap();
-    let [a, b, c] = [('A', pressed[0]), ('B', pressed[1]), ('C', pressed[2])]
-        .map(|(name, on)| if on { name } else { '-' });
-    let text = format(format_args!(
-        "Btn: {a}{b}{c}  Last: {}",
-        last.unwrap_or('-')
-    ));
-    Text::with_baseline(text.as_str(), Point::new(0, 54), style, Baseline::Top)
-        .draw(&mut **display)
-        .unwrap();
 }
 
 #[embassy_executor::main]
@@ -174,21 +75,11 @@ async fn main(spawner: embassy_executor::Spawner) {
         .await
         .unwrap();
 
-    let style = MonoTextStyle::new(&FONT_6X10, BinaryColor::On);
-    Text::with_baseline("Hello World!", Point::new(0, 0), style, Baseline::Top)
-        .draw(&mut *display)
-        .unwrap();
-    Text::with_baseline("Pololu 3pi+ 2040", Point::new(0, 16), style, Baseline::Top)
-        .draw(&mut *display)
-        .unwrap();
-    display.flush().await.unwrap();
-
-    let mut buttons = Buttons::new(p.BOOTSEL, &display);
+    let buttons = Buttons::new(p.BOOTSEL, &display);
     let mut rgb_leds = RgbLeds::new(p.PIN_6, &mut display);
     rgb_leds.set_brightness_all(4);
-    let mut last_pressed = None;
 
-    // startup jingle, advanced by `buzzer.update()` in the main loop
+    // startup jingle, advanced by `Robot::poll` in the menu
     let mut buzzer = Buzzer::new(p.PWM_SLICE3, p.PIN_7);
     buzzer.play_in_background("!T240 L8 V1 ceg>c");
 
@@ -215,61 +106,8 @@ async fn main(spawner: embassy_executor::Spawner) {
 
     motors.stop();
 
-    // test spin; the display shows battery voltage, encoder counts and buttons
-    const LOOP_PERIOD_MS: u64 = 1;
-    const BUTTON_PERIOD_MS: u64 = 10;
-    const DISPLAY_PERIOD_MS: u64 = 100;
-    let mut ticker = Ticker::every(Duration::from_millis(LOOP_PERIOD_MS));
-    let mut speed: f32 = 0.0;
-    let mut delta: f32 = 0.0001;
-    let max_duty = 0.3;
-    let mut tick: u64 = 0;
-    loop {
-        ticker.next().await;
-        buzzer.update();
-        if tick.is_multiple_of(BUTTON_PERIOD_MS / LOOP_PERIOD_MS) {
-            // Button C must be read between display transfers (shared D/C pin)
-            let events = [
-                ('A', buttons.a.check()),
-                ('B', buttons.b.check()),
-                ('C', buttons.c.check(&display)),
-            ];
-            for (name, event) in events {
-                if event == Some(Event::Pressed) {
-                    last_pressed = Some(name);
-                    // a short tone per button
-                    buzzer.play_in_background(match name {
-                        'A' => "!L16 V1 c",
-                        'B' => "!L16 V1 e",
-                        _ => "!L16 V1 g",
-                    });
-                }
-            }
-        }
-        if tick.is_multiple_of(DISPLAY_PERIOD_MS / LOOP_PERIOD_MS) {
-            let pressed = [
-                buttons.a.is_pressed(),
-                buttons.b.is_pressed(),
-                buttons.c.is_pressed(&display),
-            ];
-            draw_status(&mut display, battery.millivolts(), encoders.counts());
-            draw_buttons(&mut display, pressed, last_pressed);
-            // 1 KiB at 20 MHz SPI: roughly 0.5 ms, the ticker catches up afterwards
-            let _ = display.flush().await;
-
-            // Rotating rainbow on the RGB LEDs, one full turn every 3.6 s
-            let hue = (tick / 10 % 360) as u16;
-            for led in 0..LED_COUNT {
-                rgb_leds.set_hsv(led, hue + (led * 360 / LED_COUNT) as u16, 255, 255);
-            }
-            rgb_leds.show(&mut display);
-        }
-        tick += 1;
-
-        speed += delta;
-        if speed.abs() >= max_duty {
-            delta *= -1.0;
-        }
-        motors.set_speed(speed, -speed);
-    }
+    let mut robot = Robot::new(
+        display, buttons, buzzer, motors, encoders, battery, rgb_leds,
+    );
+    menu::run(&mut robot).await
 }
