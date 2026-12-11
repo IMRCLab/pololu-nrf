@@ -50,7 +50,7 @@ As in the official libraries, buttons offer `is_pressed()` (raw state) and `chec
 
 Line and bump sensors share the state machine and only one kind of reading runs at a time; each turns off the other's emitters. The PIO program is based on the C library's `qtr_sensor_counter.pio`, but charges the sensors itself (32 µs) so `start_read()` does not block.
 
-The demo in `main.rs` calibrates the bump sensors at startup, shows the raw line sensor readings as bars and `L`/`R` while a bumper is pressed, and beeps on each bump.
+The firmware calibrates the bump sensors at startup. The *IR sensors* demo shows the raw line sensor readings as bars and `L`/`R` while a bumper is pressed, and beeps on each bump.
 
 # USB drive
 
@@ -72,7 +72,7 @@ then "Formatting Flash") and keeps `cfg.yml`.
 Unknown keys and invalid values are ignored. For example:
 
 ```yaml
-demo:               # demo program in main.rs
+demo:               # demos
   sound: true       # startup jingle and a tone per button press
   spin_speed: 0.3   # spin left and right up to this motor speed (0 to 1)
   rgb_brightness: 4 # RGB LED brightness, 0 (off) to 31
@@ -91,7 +91,19 @@ demo:               # demo program in main.rs
 
 `Melody` parses a music string into `Note`s (note number, duration, volume and beat position, matching the `notes`, `durations`, `volumes` and `beats` lists of the MicroPython driver) one at a time, without allocating.
 
-The demo in `main.rs` plays a startup jingle and a short tone for each button press.
+The firmware plays a startup jingle, and the demo menu plays a short tone for each button press (both off with `sound: false` in `cfg.yml`).
+
+# Demos
+
+In robot mode, the display shows a menu of demos, like the program menu of the MicroPython firmware: **A** moves the selection up, **C** moves it down, and **B** runs the selected demo. A demo returns to the menu when it is done, or right away when **B** is pressed again. The menu then stops the motors, silences the buzzer and turns off the RGB LEDs.
+
+| Demo | What it does |
+|---|---|
+| Spin slow | After a 1 s delay, turns in place at 20 % motor power for 15 s (ramping up and winding down over 0.5 s), showing the remaining time and the encoder counts |
+| Spin fast | The same at 60 % motor power |
+| IR sensors | Shows the raw line sensor readings as bars and `L`/`R` while a bumper is pressed, and beeps on each bump |
+
+Demos live in [`src/demos/`](src/demos/). Each is an `async fn(&mut Robot)`; [`Robot`](src/robot.rs) holds all peripherals, and `Robot::poll()` (call it about every millisecond) advances background music and returns button presses. To add a demo, write the function and add a line to the `demos!` list in [`demos/mod.rs`](src/demos/mod.rs). Text helpers for the display are in [`ui.rs`](src/ui.rs), the menu in [`menu.rs`](src/menu.rs).
 
 # Building and flashing
 
