@@ -1,0 +1,43 @@
+name: sim
+
+on:
+  push:
+    paths:
+      - "sim/**"
+      - ".github/workflows/sim.yml"
+  pull_request:
+    paths:
+      - "sim/**"
+      - ".github/workflows/sim.yml"
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  ci:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: sim
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: sim
+
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+      - name: Clippy
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: Test
+        run: cargo test
+
+      - name: Run simulator
+        run: cargo run --release -- --duration 2 --output sim.rrd
