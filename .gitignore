@@ -4,3 +4,5 @@ Cargo.lock
 *.zip
 *.bin
 .venv/
+__pycache__/
+*.rrd
