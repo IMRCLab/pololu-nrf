@@ -54,12 +54,16 @@ The demo in `main.rs` calibrates the bump sensors at startup, shows the raw line
 
 # USB drive
 
-Over USB, the robot shows up as a 14 MiB drive with `cfg.yml`, the configuration. If it is
-missing, the robot creates it with the defaults and explanations. The power switch picks the mode
+Over USB, the robot shows up as a 14 MiB drive with two files:
+
+- `cfg.yml`: configuration, edited on the PC. If it is missing, the robot creates it with the
+  defaults and explanations.
+- `LOG.BIN`: log of the last run in robot mode, see [Log](#log).
+ The power switch picks the mode
 at boot (press reset to change it):
 
 - **Robot mode**, battery power on (yellow LED blinks, fast on a storage error): the firmware reads
-  `cfg.yml` and runs. A connected PC sees the drive without a medium.
+  `cfg.yml`, overwrites `LOG.BIN` and runs. A connected PC sees the drive without a medium.
 - **USB mode**, battery power off, powered over USB (yellow LED on, display shows "USB Mode"): the
   PC reads and writes the drive. Eject it before unplugging.
 
@@ -76,6 +80,34 @@ demo:               # demo program in main.rs
   sound: true       # startup jingle and a tone per button press
   spin_speed: 0.3   # spin left and right up to this motor speed (0 to 1)
   rgb_brightness: 4 # RGB LED brightness, 0 (off) to 31
+log:
+  enabled: true     # write LOG.BIN
+  period_ms: 10     # time between motor entries
+  flush_ms: 200     # time between writes to flash
+```
+
+## Log
+
+`LOG.BIN` records the motor PWM and encoder counts every `log.period_ms` (default 10 ms; about
+2.2 hours fit) and the battery voltage once per second. The log is self-describing: its header
+lists the event types with their variables. Event types are declared in
+[`storage/logger.rs`](src/storage/logger.rs); each gets a method on `Logger` that writes one entry.
+At start, the robot erases what the previous run logged (display shows "Erasing Log"; about 150 ms
+per 64 KiB logged).
+
+Print the log as CSV, plot it (needs matplotlib), or convert it into a [Rerun](https://rerun.io)
+recording (needs `pip install rerun-sdk`; `--view` opens the viewer directly):
+
+```bash
+python3 tools/read_log.py "/run/media/$USER/3PI DRIVE/LOG.BIN" > log.csv
+```
+
+```bash
+python3 tools/plot_log.py "/run/media/$USER/3PI DRIVE/LOG.BIN" -o log.png
+```
+
+```bash
+python3 tools/log_to_rerun.py "/run/media/$USER/3PI DRIVE/LOG.BIN" -o log.rrd && rerun log.rrd
 ```
 
 ## Buzzer

@@ -32,12 +32,13 @@ mod board {
     pub mod rgb_leds;
     pub mod yellow_led;
 }
-/// USB drive in flash with the configuration file
+/// USB drive in flash with the configuration file and the log
 mod storage {
     pub mod config;
     pub mod flash_disk;
     pub mod flash_erase;
     pub mod layout;
+    pub mod logger;
     pub mod usb_msc;
     pub mod yaml;
 }
@@ -56,6 +57,7 @@ use crate::storage::{
     config::Config,
     flash_disk::FlashDisk,
     layout::{self, FormatStep},
+    logger::Logger,
     usb_msc,
 };
 
@@ -63,7 +65,7 @@ bind_interrupts!(struct Irqs {
     DMA_IRQ_0 => dma::InterruptHandler<DMA_CH0>;
 });
 
-/// Set on a storage error (formatting, reading the configuration)
+/// Set on a storage error (formatting, reading the configuration, logging)
 static STORAGE_ERROR: AtomicBool = AtomicBool::new(false);
 
 /// Blinks the LED: slowly, or fast after a storage error
@@ -262,12 +264,20 @@ async fn main(spawner: embassy_executor::Spawner) {
 
     // Robot mode: the firmware owns the drive. A connected host sees the drive
     // without a medium.
-    let cfg = Config::load(&mut *disk.lock().await)
-        .await
-        .unwrap_or_else(|_| {
-            STORAGE_ERROR.store(true, Ordering::Relaxed);
-            Config::default()
-        });
+    // Held for good: USB doesn't use the drive in robot mode
+    let mut disk = disk.lock().await;
+    let cfg = Config::load(&mut disk).await.unwrap_or_else(|_| {
+        STORAGE_ERROR.store(true, Ordering::Relaxed);
+        Config::default()
+    });
+    // Erases what the previous run logged: ~150 ms per 64 KiB it wrote
+    let mut logger = None;
+    if cfg.log.enabled && !STORAGE_ERROR.load(Ordering::Relaxed) {
+        show_status(&mut display, &["Erasing Log"]).await;
+        logger = Logger::start(&mut disk, cfg.log.flush).ok();
+        STORAGE_ERROR.store(logger.is_none(), Ordering::Relaxed);
+        display.clear();
+    }
     spawner.spawn(led_blink_task(led).unwrap());
 
     let style = MonoTextStyle::new(&FONT_6X10, BinaryColor::On);
@@ -327,6 +337,7 @@ async fn main(spawner: embassy_executor::Spawner) {
     const BUTTON_PERIOD_MS: u64 = 10;
     const IR_PERIOD_MS: u64 = 10;
     const DISPLAY_PERIOD_MS: u64 = 100;
+    const LOG_BATTERY_PERIOD_MS: u64 = 1000;
     let mut ticker = Ticker::every(Duration::from_millis(LOOP_PERIOD_MS));
     let mut speed: f32 = 0.0;
     let mut delta: f32 = 0.0001;
@@ -394,6 +405,23 @@ async fn main(spawner: embassy_executor::Spawner) {
                 rgb_leds.set_hsv(led, hue + (led * 360 / LED_COUNT) as u16, 255, 255);
             }
             rgb_leds.show(&mut display);
+        }
+        if let Some(log) = &mut logger {
+            // Stops logging after a flash error or when LOG.BIN is full
+            let mut result = Ok(());
+            if tick.is_multiple_of(cfg.log.period_ms / LOOP_PERIOD_MS) {
+                let (pwm_left, pwm_right) = motors.pwm();
+                let (encoder_left, encoder_right) = encoders.counts();
+                result = log.motors(pwm_left, pwm_right, encoder_left, encoder_right);
+            }
+            if tick.is_multiple_of(LOG_BATTERY_PERIOD_MS / LOOP_PERIOD_MS) {
+                let millivolts = battery.millivolts().await;
+                result = result.and(log.battery(millivolts.min(u16::MAX.into()) as u16));
+            }
+            if result.is_err() {
+                logger = None;
+                STORAGE_ERROR.store(true, Ordering::Relaxed);
+            }
         }
         tick += 1;
 

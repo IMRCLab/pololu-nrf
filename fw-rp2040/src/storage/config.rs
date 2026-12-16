@@ -4,6 +4,7 @@
 //! ignored (the default is used). Only the first `MAX_SIZE` bytes are read. A
 //! missing file is created with the defaults, so it can be edited from the PC.
 
+use embassy_time::Duration;
 use embedded_io_async::{Read, Write};
 
 use super::flash_disk::{FlashDisk, Fs, FsError, mount};
@@ -26,10 +27,20 @@ demo:
   sound: true       # startup jingle and a tone per button press
   spin_speed: 0.3   # spin left and right up to this motor speed (0 to 1)
   rgb_brightness: 4 # RGB LED brightness, 0 (off) to 31
+
+# LOG.BIN, overwritten at each start in robot mode: motor PWM and encoder
+# counts every period_ms, battery voltage once per second
+log:
+  enabled: true     # write LOG.BIN
+  period_ms: 10     # time between motor entries (at least 1). Each takes
+                    # 17 bytes: at 10 ms, LOG.BIN holds about 2.2 hours
+  flush_ms: 200     # time between writes to flash (at least 100): at most
+                    # this much is lost when the robot is switched off
 ";
 
 pub struct Config {
     pub demo: Demo,
+    pub log: Log,
 }
 
 pub struct Demo {
@@ -41,6 +52,15 @@ pub struct Demo {
     pub rgb_brightness: u8,
 }
 
+pub struct Log {
+    /// Write `LOG.BIN`
+    pub enabled: bool,
+    /// Time between motor log entries in ms
+    pub period_ms: u64,
+    /// Time between writes of the log to flash
+    pub flush: Duration,
+}
+
 impl Default for Config {
     fn default() -> Self {
         Self {
@@ -48,6 +68,11 @@ impl Default for Config {
                 sound: true,
                 spin_speed: 0.3,
                 rgb_brightness: 4,
+            },
+            log: Log {
+                enabled: true,
+                period_ms: 10,
+                flush: Duration::from_millis(200),
             },
         }
     }
@@ -97,6 +122,19 @@ impl Config {
                 (Some("demo"), "rgb_brightness") => set(
                     &mut cfg.demo.rgb_brightness,
                     value.parse().ok().filter(|&v| v <= 31),
+                ),
+                (Some("log"), "enabled") => set(&mut cfg.log.enabled, parse_bool(value)),
+                (Some("log"), "period_ms") => set(
+                    &mut cfg.log.period_ms,
+                    value.parse().ok().filter(|&v| v >= 1),
+                ),
+                (Some("log"), "flush_ms") => set(
+                    &mut cfg.log.flush,
+                    value
+                        .parse()
+                        .ok()
+                        .filter(|&v| v >= 100)
+                        .map(Duration::from_millis),
                 ),
                 _ => {}
             }

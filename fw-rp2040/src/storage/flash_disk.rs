@@ -2,8 +2,9 @@
 //!
 //! Flash is erased in 4 KiB sectors, but USB and the FAT library write smaller
 //! pieces. Writes therefore go to a one-sector cache that is written to flash
-//! when another sector is touched or on `flush()`. Formatting erases flash
-//! directly ([`FlashDisk::erase`]).
+//! when another sector is touched or on `flush()`. Formatting and the log
+//! bypass the cache: they erase and program flash directly
+//! ([`FlashDisk::erase`], [`FlashDisk::program`]).
 
 use embassy_rp::flash::{self, Blocking, ERASE_SIZE, PAGE_SIZE};
 use embassy_rp::peripherals::FLASH;
@@ -125,6 +126,15 @@ impl FlashDisk {
         self.drop_cached(offset, len)?;
         let start = DISK_OFFSET + offset;
         flash_erase::erase(&mut self.flash, start, start + len)
+    }
+
+    /// Programs `data` at drive offset `offset` without erasing, bypassing the
+    /// cache. Flash bits only change from 1 to 0 this way, so the area must be
+    /// erased; `0xFF` bytes leave flash unchanged.
+    pub fn program(&mut self, offset: u32, data: &[u8]) -> Result<(), flash::Error> {
+        check_range(offset, data.len())?;
+        self.drop_cached(offset, data.len() as u32)?;
+        self.flash.blocking_write(DISK_OFFSET + offset, data)
     }
 
     /// Writes out and forgets the cached sector if it overlaps `len` bytes at
