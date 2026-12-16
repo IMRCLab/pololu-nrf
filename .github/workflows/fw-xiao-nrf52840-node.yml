@@ -4,10 +4,12 @@ on:
   push:
     paths:
       - "fw-xiao-nrf52840-node/**"
+      - "fw-rp2040/vendor/deluge-usb-classes/**"
       - ".github/workflows/fw-xiao-nrf52840-node.yml"
   pull_request:
     paths:
       - "fw-xiao-nrf52840-node/**"
+      - "fw-rp2040/vendor/deluge-usb-classes/**"
       - ".github/workflows/fw-xiao-nrf52840-node.yml"
 
 env:
