@@ -15,7 +15,7 @@ cargo run --release -- --duration 20 --output sim.rrd
 View the file online at https://rerun.io/viewer, or play it back in the native Rerun viewer:
 
 ```bash
-rerun sim.rrd
+rerun sim.rrd axes.rbl
 ```
 
 ## Installing the Rerun viewer
