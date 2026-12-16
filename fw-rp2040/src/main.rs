@@ -2,6 +2,7 @@
 #![no_main]
 
 use core::fmt::Write as _;
+use core::sync::atomic::{AtomicBool, Ordering};
 
 use embassy_rp::bind_interrupts;
 use embassy_rp::dma;
@@ -30,10 +31,14 @@ mod board {
     pub mod rgb_leds;
     pub mod yellow_led;
 }
-/// USB drive in flash
+/// USB drive in flash with the configuration file
 mod storage {
+    pub mod config;
     pub mod flash_disk;
+    pub mod flash_erase;
+    pub mod layout;
     pub mod usb_msc;
+    pub mod yaml;
 }
 use crate::board::{
     battery::Battery,
@@ -45,17 +50,31 @@ use crate::board::{
     rgb_leds::{LED_COUNT, RgbLeds},
     yellow_led::YellowLed,
 };
-use crate::storage::{flash_disk::FlashDisk, usb_msc};
+use crate::storage::{
+    config::Config,
+    flash_disk::FlashDisk,
+    layout::{self, FormatStep},
+    usb_msc,
+};
 
 bind_interrupts!(struct Irqs {
     DMA_IRQ_0 => dma::InterruptHandler<DMA_CH0>;
 });
 
+/// Set on a storage error (formatting, reading the configuration)
+static STORAGE_ERROR: AtomicBool = AtomicBool::new(false);
+
+/// Blinks the LED: slowly, or fast after a storage error
 #[embassy_executor::task]
 async fn led_blink_task(mut led: YellowLed) {
     loop {
         led.toggle();
-        Timer::after(Duration::from_millis(500)).await;
+        let half_period = if STORAGE_ERROR.load(Ordering::Relaxed) {
+            100
+        } else {
+            500
+        };
+        Timer::after(Duration::from_millis(half_period)).await;
     }
 }
 
@@ -129,6 +148,25 @@ fn draw_status(display: &mut Display, battery_millivolts: u32, (left, right): (i
     }
 }
 
+/// Shows `lines` alone, centered on the display
+async fn show_status(display: &mut Display, lines: &[&str]) {
+    const LINE_HEIGHT: i32 = 12;
+    let style = MonoTextStyle::new(&FONT_6X10, BinaryColor::On);
+    let centered = TextStyleBuilder::new()
+        .alignment(Alignment::Center)
+        .baseline(Baseline::Middle)
+        .build();
+    display.clear();
+    let top = 32 - (lines.len() as i32 - 1) * LINE_HEIGHT / 2;
+    for (i, line) in lines.iter().enumerate() {
+        let y = top + i as i32 * LINE_HEIGHT;
+        Text::with_text_style(line, Point::new(64, y), style, centered)
+            .draw(&mut **display)
+            .unwrap();
+    }
+    let _ = display.flush().await;
+}
+
 /// Draws the current button states and the last pressed button into the
 /// bottom line of the frame buffer, e.g. `Btn: A-C  Last: C`.
 fn draw_buttons(display: &mut Display, pressed: [bool; 3], last: Option<char>) {
@@ -155,7 +193,29 @@ async fn main(spawner: embassy_executor::Spawner) {
     let mut led = YellowLed::new(p.PIN_25);
     let mut battery = Battery::new(p.ADC, p.PIN_26);
 
-    usb_msc::init(spawner, p.USB, FlashDisk::new(Flash::new_blocking(p.FLASH)));
+    let mut display = Display::new(p.SPI0, p.PIN_2, p.PIN_3, p.PIN_0, p.PIN_1, p.DMA_CH0, Irqs)
+        .await
+        .unwrap();
+
+    let mut disk = FlashDisk::new(Flash::new_blocking(p.FLASH));
+    // Only the robot formats the drive (fixed layout). Formatting takes about
+    // 30 s, with the LED on.
+    if !layout::is_valid(&mut disk) {
+        led.on();
+        let progress = async |step| match step {
+            FormatStep::Erasing { block, blocks } => {
+                let count = format(format_args!("Block {block}/{blocks}"));
+                show_status(&mut display, &["Erasing Flash", count.as_str()]).await;
+            }
+            FormatStep::Formatting => show_status(&mut display, &["Formatting Flash"]).await,
+        };
+        if layout::format(&mut disk, progress).await.is_err() {
+            STORAGE_ERROR.store(true, Ordering::Relaxed);
+        }
+        led.off();
+        display.clear();
+    }
+    let disk = usb_msc::init(spawner, p.USB, disk);
 
     // The mode is chosen once at boot from the power switch. Running with
     // battery power off means USB powers the robot. Changing it takes a reset.
@@ -163,16 +223,20 @@ async fn main(spawner: embassy_executor::Spawner) {
         // USB mode: the host owns the drive, the robot does nothing else
         usb_msc::enable_drive();
         led.on();
-        // Keep `led` (dropping it releases the pin, turning the LED off)
+        show_status(&mut display, &["USB Mode"]).await;
+        // Keep `led` and `display` (dropping them releases their pins)
         core::future::pending::<()>().await;
     }
 
-    // Robot mode: a connected host sees the drive without a medium
-    spawner.spawn(led_blink_task(led).unwrap());
-
-    let mut display = Display::new(p.SPI0, p.PIN_2, p.PIN_3, p.PIN_0, p.PIN_1, p.DMA_CH0, Irqs)
+    // Robot mode: the firmware owns the drive. A connected host sees the drive
+    // without a medium.
+    let cfg = Config::load(&mut *disk.lock().await)
         .await
-        .unwrap();
+        .unwrap_or_else(|_| {
+            STORAGE_ERROR.store(true, Ordering::Relaxed);
+            Config::default()
+        });
+    spawner.spawn(led_blink_task(led).unwrap());
 
     let style = MonoTextStyle::new(&FONT_6X10, BinaryColor::On);
     Text::with_baseline("Hello World!", Point::new(0, 0), style, Baseline::Top)
@@ -185,12 +249,14 @@ async fn main(spawner: embassy_executor::Spawner) {
 
     let mut buttons = Buttons::new(p.BOOTSEL, &display);
     let mut rgb_leds = RgbLeds::new(p.PIN_6, &mut display);
-    rgb_leds.set_brightness_all(4);
+    rgb_leds.set_brightness_all(cfg.demo.rgb_brightness);
     let mut last_pressed = None;
 
     // startup jingle, advanced by `buzzer.update()` in the main loop
     let mut buzzer = Buzzer::new(p.PWM_SLICE3, p.PIN_7);
-    buzzer.play_in_background("!T240 L8 V1 ceg>c");
+    if cfg.demo.sound {
+        buzzer.play_in_background("!T240 L8 V1 ceg>c");
+    }
 
     let encoders = encoder::Encoders::new(p.PIO0, p.PIN_12, p.PIN_13, p.PIN_8, p.PIN_9);
 
@@ -222,7 +288,7 @@ async fn main(spawner: embassy_executor::Spawner) {
     let mut ticker = Ticker::every(Duration::from_millis(LOOP_PERIOD_MS));
     let mut speed: f32 = 0.0;
     let mut delta: f32 = 0.0001;
-    let max_duty = 0.3;
+    let max_duty = cfg.demo.spin_speed;
     let mut tick: u64 = 0;
     loop {
         ticker.next().await;
@@ -238,11 +304,13 @@ async fn main(spawner: embassy_executor::Spawner) {
                 if event == Some(Event::Pressed) {
                     last_pressed = Some(name);
                     // a short tone per button
-                    buzzer.play_in_background(match name {
-                        'A' => "!L16 V1 c",
-                        'B' => "!L16 V1 e",
-                        _ => "!L16 V1 g",
-                    });
+                    if cfg.demo.sound {
+                        buzzer.play_in_background(match name {
+                            'A' => "!L16 V1 c",
+                            'B' => "!L16 V1 e",
+                            _ => "!L16 V1 g",
+                        });
+                    }
                 }
             }
         }
@@ -266,10 +334,12 @@ async fn main(spawner: embassy_executor::Spawner) {
         }
         tick += 1;
 
-        speed += delta;
-        if speed.abs() >= max_duty {
-            delta *= -1.0;
+        if max_duty > 0.0 {
+            speed += delta;
+            if speed.abs() >= max_duty {
+                delta *= -1.0;
+            }
+            motors.set_speed(speed, -speed);
         }
-        motors.set_speed(speed, -speed);
     }
 }

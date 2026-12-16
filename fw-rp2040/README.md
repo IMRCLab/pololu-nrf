@@ -36,15 +36,30 @@ As in the official libraries, buttons offer `is_pressed()` (raw state) and `chec
 
 # USB drive
 
-Over USB, the robot shows up as a 14 MiB drive. The power switch picks the mode at boot (press
-reset to change it):
+Over USB, the robot shows up as a 14 MiB drive with `cfg.yml`, the configuration. If it is
+missing, the robot creates it with the defaults and explanations. The power switch picks the mode
+at boot (press reset to change it):
 
-- **Robot mode**, battery power on (yellow LED blinks): the firmware runs. A connected PC sees the
-  drive without a medium.
-- **USB mode**, battery power off, powered over USB (yellow LED on): the PC reads and writes the
-  drive. Eject it before unplugging.
+- **Robot mode**, battery power on (yellow LED blinks, fast on a storage error): the firmware reads
+  `cfg.yml` and runs. A connected PC sees the drive without a medium.
+- **USB mode**, battery power off, powered over USB (yellow LED on, display shows "USB Mode"): the
+  PC reads and writes the drive. Eject it before unplugging.
 
-The drive is the flash after the first 2 MiB, so it survives flashing this firmware. Format it on the PC (FAT) before first use.
+The drive is the flash after the first 2 MiB, so it survives flashing this firmware. The robot
+formats the drive itself, with a fixed layout, whenever it finds another one, e.g. on first use or
+after formatting on the PC. This takes about 30 s (yellow LED on, display shows "Erasing Flash",
+then "Formatting Flash") and keeps `cfg.yml`.
+
+`cfg.yml` is a YAML subset: `key: value` per line, in at most two levels, and `#` comments.
+Unknown keys and invalid values are ignored. For example:
+
+```yaml
+demo:               # demo program in main.rs
+  sound: true       # startup jingle and a tone per button press
+  spin_speed: 0.3   # spin left and right up to this motor speed (0 to 1)
+  rgb_brightness: 4 # RGB LED brightness, 0 (off) to 31
+```
+
 ## Buzzer
 
 `Buzzer` follows the MicroPython driver and Pololu's C/C++ [buzzer library](https://github.com/pololu/pololu-buzzer-arduino), and understands the same music strings (e.g. `"!T240 L8 MS a gafaeada c+adaeafa"`; the syntax is documented in [`board/buzzer.rs`](src/board/buzzer.rs)). Volumes are 0–15 and map to the MicroPython duty-cycle table; frequencies are clamped to 40 Hz–10 kHz as in the C library.
