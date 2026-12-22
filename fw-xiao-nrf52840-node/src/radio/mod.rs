@@ -1,5 +1,6 @@
 //! IEEE 802.15.4 node on the nRF52840 radio.
-//! For now: broadcast with a single channel check (no backoff, no retries) and receive.
+//! For now: broadcast and unicast with a single channel check (no backoff, no retries,
+//! no ACKs) and receive.
 
 mod frame;
 
@@ -73,8 +74,14 @@ impl Node {
     /// Sends `payload` to every node if the channel is clear.
     /// `Ok(false)` = the channel was busy, nothing was sent.
     pub async fn broadcast(&mut self, payload: &[u8]) -> Result<bool, PayloadTooLong> {
+        self.unicast(BROADCAST, payload).await
+    }
+
+    /// Sends `payload` to node `dst` if the channel is clear.
+    /// `Ok(false)` = the channel was busy, nothing was sent.
+    pub async fn unicast(&mut self, dst: u16, payload: &[u8]) -> Result<bool, PayloadTooLong> {
         let mut packet = Packet::new();
-        frame::write_data(&mut packet, self.seq, self.address, BROADCAST, payload)?;
+        frame::write_data(&mut packet, self.seq, self.address, dst, payload)?;
         self.seq = self.seq.wrapping_add(1);
         Ok(self.radio.try_send(&mut packet).await.is_ok())
     }

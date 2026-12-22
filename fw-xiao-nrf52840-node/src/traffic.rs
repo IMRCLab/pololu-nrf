@@ -1,4 +1,5 @@
-//! Test traffic: broadcasts a counter every `PERIOD` and listens in between.
+//! Test traffic: sends a counter every `PERIOD` and listens in between. The counter goes
+//! alternately to everyone (broadcast) and to the last node heard (unicast).
 //! Reports both over USB.
 
 use embassy_time::{Duration, Instant};
@@ -11,6 +12,8 @@ const PERIOD: Duration = Duration::from_millis(100);
 /// Payload: the counter `n` (u32, little-endian), so receivers can spot lost frames
 #[embassy_executor::task]
 pub async fn task(mut node: Node) {
+    // Unicast target: the last node we heard. None until the first frame arrives
+    let mut peer = None;
     let mut n: u32 = 0;
     let mut next_send = Instant::now() + PERIOD;
     loop {
@@ -21,6 +24,7 @@ pub async fn task(mut node: Node) {
                 let Some(&bytes) = frame.payload().first_chunk::<4>() else {
                     continue;
                 };
+                peer = Some(frame.src);
                 let _ = EVENTS.try_send(Event::Rx {
                     src: frame.src,
                     dst: frame.dst,
@@ -30,13 +34,17 @@ pub async fn task(mut node: Node) {
             }
             None => {
                 next_send += PERIOD;
-                // 4 bytes always fit
-                let Ok(sent) = node.broadcast(&n.to_le_bytes()).await else {
-                    continue;
+                let payload = n.to_le_bytes();
+                // Even n: broadcast, odd n: unicast (broadcast until we know a peer)
+                let (dst, result) = match peer {
+                    Some(peer) if n % 2 == 1 => (peer, node.unicast(peer, &payload).await),
+                    _ => (BROADCAST, node.broadcast(&payload).await),
                 };
+                // 4 bytes always fit
+                let Ok(sent) = result else { continue };
                 let _ = EVENTS.try_send(Event::Tx {
                     src: node.address(),
-                    dst: BROADCAST,
+                    dst,
                     n,
                     sent,
                 });
