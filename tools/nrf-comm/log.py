@@ -101,6 +101,9 @@ def read_port(port, device, start, rows, stop):
             for line in lines:
                 if row := parse(line.decode(errors="replace").strip()):
                     rows.put({"time": now, "device": device, **row})
+        # A freshly plugged-in port echoes received bytes until pyserial makes it raw. The
+        # nodes never read them, and closing waits (up to 30 s) until they are sent: drop them
+        ser.reset_output_buffer()
 
 
 def main():
