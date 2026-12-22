@@ -6,7 +6,7 @@ time and writes one row per frame event. Stop with Ctrl+C (or use --duration).
 
 Rows:
   TX     a node sent a test frame (sent=1) or dropped it, channel busy (sent=0);
-         unicast: acked=1 if the ACK came back, 0 if not
+         unicast: on air `tries` times, acked=1 if the ACK came back, 0 if not
   RX     a node received a test frame addressed to it (unicast or broadcast)
   SNIFF  the sniffer saw a test frame
 """
@@ -25,14 +25,15 @@ USB_ID = (0x1209, 0x0001)
 # Right after the port opens, a dongle sends the events it queued while no program was
 # connected: old frames with wrong timestamps. Everything in this time is dropped
 STALE_S = 0.1
-FIELDS = ["time", "device", "event", "src", "dst", "n", "attempts", "sent", "acked", "lqi"]
+FIELDS = ["time", "device", "event", "src", "dst", "n", "attempts", "sent", "tries", "acked", "lqi"]
 
 # Node:    TX src=0x3a7c dst=0xffff n=12 attempts=1 sent
-#          TX src=0x3a7c dst=0x91e0 n=13 attempts=1 sent acked   (unicast, or noack)
+#          TX src=0x3a7c dst=0x91e0 n=13 attempts=2 sent tries=2 acked   (unicast, or noack)
 #          RX src=0x3a7c dst=0xffff n=12 lqi=187
 NODE_LINE = re.compile(
     r"(?P<event>TX|RX) src=0x(?P<src>[0-9a-f]{4}) dst=0x(?P<dst>[0-9a-f]{4}) n=(?P<n>\d+)"
-    r"(?: attempts=(?P<attempts>\d+) (?P<result>sent|busy)(?: (?P<ack>acked|noack))?)?"
+    r"(?: attempts=(?P<attempts>\d+) (?P<result>sent|busy)"
+    r"(?: tries=(?P<tries>\d+) (?P<ack>acked|noack))?)?"
     r"(?: lqi=(?P<lqi>\d+))?"
 )
 # Sniffer: lqi=187 seq=12 dst=0xffff src=0x3a7c payload=0c000000
@@ -53,6 +54,7 @@ def parse(line):
             "n": int(m["n"]),
             "attempts": m["attempts"] or "",
             "sent": "" if result is None else int(result == "sent"),
+            "tries": m["tries"] or "",
             "acked": "" if m["ack"] is None else int(m["ack"] == "acked"),
             "lqi": m["lqi"] or "",
         }
@@ -65,6 +67,7 @@ def parse(line):
             "n": int.from_bytes(bytes.fromhex(m["payload"][:8]), "little"),
             "attempts": "",
             "sent": "",
+            "tries": "",
             "acked": "",
             "lqi": m["lqi"],
         }

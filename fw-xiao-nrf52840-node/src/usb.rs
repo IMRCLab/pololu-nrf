@@ -28,13 +28,15 @@ const MAX_PACKET: u16 = 64;
 
 pub enum Event {
     /// We sent test frame `n` (`sent`) or dropped it because the channel stayed busy,
-    /// after `attempts` channel checks. `acked`: unicast only, the ACK came back
+    /// after `attempts` channel checks. Unicast only: it went on air `tries` times,
+    /// `acked` = the ACK came back
     Tx {
         src: u16,
         dst: u16,
         n: u32,
         attempts: u8,
         sent: bool,
+        tries: u8,
         acked: bool,
     },
     /// We received test frame `n`
@@ -95,9 +97,9 @@ async fn forward_task(mut class: CdcAcmClass<'static, UsbDriver>) {
     }
 }
 
-/// Sends every event from `EVENTS` as one line in one USB packet:
+/// Sends every event from `EVENTS` as one line:
 /// `TX src=0x3a7c dst=0xffff n=12 attempts=1 sent` (or `busy`),
-/// `TX src=0x3a7c dst=0x91e0 n=13 attempts=1 sent acked` (unicast, or `noack`),
+/// `TX src=0x3a7c dst=0x91e0 n=13 attempts=2 sent tries=2 acked` (unicast, or `noack`),
 /// `RX src=0x3a7c dst=0xffff n=12 lqi=187`.
 async fn forward(class: &mut CdcAcmClass<'static, UsbDriver>) -> Result<(), EndpointError> {
     loop {
@@ -111,31 +113,40 @@ async fn forward(class: &mut CdcAcmClass<'static, UsbDriver>) -> Result<(), Endp
                 n,
                 attempts,
                 sent,
+                tries,
                 acked,
             } => {
-                let result = match (sent, dst == BROADCAST, acked) {
-                    (false, _, _) => "busy",
-                    (true, true, _) => "sent",
-                    (true, false, true) => "sent acked",
-                    (true, false, false) => "sent noack",
-                };
-                write!(
+                let result = if sent { "sent" } else { "busy" };
+                let _ = write!(
                     line,
-                    "TX src=0x{src:04x} dst=0x{dst:04x} n={n} attempts={attempts} {result}\r\n"
-                )
+                    "TX src=0x{src:04x} dst=0x{dst:04x} n={n} attempts={attempts} {result}"
+                );
+                if sent && dst != BROADCAST {
+                    let acked = if acked { "acked" } else { "noack" };
+                    let _ = write!(line, " tries={tries} {acked}");
+                }
+                write!(line, "\r\n")
             }
             Event::Rx { src, dst, n, lqi } => write!(
                 line,
                 "RX src=0x{src:04x} dst=0x{dst:04x} n={n} lqi={lqi}\r\n"
             ),
         };
-        class.write_packet(line.as_str().as_bytes()).await?;
+        // Longer lines are split across packets, the PC joins them again
+        let bytes = line.as_str().as_bytes();
+        for chunk in bytes.chunks(MAX_PACKET as usize) {
+            class.write_packet(chunk).await?;
+        }
+        // A full last packet means "more data follows": an empty packet ends the transfer
+        if bytes.len().is_multiple_of(MAX_PACKET as usize) {
+            class.write_packet(&[]).await?;
+        }
     }
 }
 
-/// Longest line: "TX src=0xffff dst=0xfffe n=4294967295 attempts=5 sent noack\r\n" (61 bytes).
-/// Shorter than a USB packet, so each line ends its transfer by itself.
-const LINE_LEN: usize = MAX_PACKET as usize - 1;
+/// Longest line: "TX src=0xffff dst=0xfffe n=4294967295 attempts=255 sent tries=255 noack\r\n"
+/// (73 bytes)
+const LINE_LEN: usize = 80;
 
 /// Fixed-size text buffer
 struct Line {
