@@ -39,7 +39,7 @@ Shared pins are read by briefly disabling the output driver; see [fw-rp2040/READ
 ### XIAO-nRF52840-Plus
 | XIAO Pin | Function |
 |---|---|
-| D0 | SD Card SPI CS |
+| D0 |OTA button |
 | D1 | ToF SPI1 CS |
 | D2 | - |
 | D3 | - |
@@ -47,9 +47,9 @@ Shared pins are read by briefly disabling the output driver; see [fw-rp2040/READ
 | D5 | - |
 | D6 | UART TX |
 | D7 | UART RX |
-| D8 | SD Card SPI_SCK |
-| D9 | SD Card SPI_MISO |
-| D10 | SD Card SPI_MOSI |
+| D8 |- |
+| D9 | - |
+| D10 | - |
 | D11 | - |
 | D12 | - |
 | D13 | - |

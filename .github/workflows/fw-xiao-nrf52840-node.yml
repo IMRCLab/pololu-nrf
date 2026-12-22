@@ -16,6 +16,9 @@ env:
 jobs:
   ci:
     runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        features: ["", "ota-button"]
     defaults:
       run:
         working-directory: fw-xiao-nrf52840-node
@@ -35,7 +38,7 @@ jobs:
         run: cargo fmt --all -- --check
 
       - name: Clippy
-        run: cargo clippy -- -D warnings
+        run: cargo clippy --features "${{ matrix.features }}" -- -D warnings
 
       - name: Build (release)
-        run: cargo build --release
+        run: cargo build --release --features "${{ matrix.features }}"

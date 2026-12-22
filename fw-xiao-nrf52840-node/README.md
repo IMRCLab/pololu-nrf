@@ -42,4 +42,10 @@ to every board in OTA mode, one after another.
 
 The new firmware must keep `ota_on_reset_button`, otherwise only UF2 works afterwards.
 To restart without entering OTA mode, unplug the power.
-External button will be added later for triggering OTA mode to recover the reset button functionality.
+
+### OTA button (`--features ota-button`)
+
+With a push button from **D0** (P0.02) to GND, build with `--features ota-button`:
+pressing the button restarts into BLE OTA mode, and the reset button is a normal reset
+again. Without a button wired, D0's pull-up keeps it inactive. Keep the feature in every
+later build of that board, otherwise OTA goes back to the reset button.

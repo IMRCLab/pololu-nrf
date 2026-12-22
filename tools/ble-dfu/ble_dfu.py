@@ -90,7 +90,8 @@ async def flash(device, image, init):
         await command(RECEIVE)
         for n, offset in enumerate(range(0, len(image), CHUNK), 1):
             await send(image[offset:offset + CHUNK])
-            if n % RECEIPT_EVERY == 0:
+            # After the last chunk the bootloader answers RECEIVE instead (expected below)
+            if n % RECEIPT_EVERY == 0 and offset + CHUNK < len(image):
                 received = struct.unpack("<I", (await wait(RECEIPT, 10))[1:5])[0]
                 print(f"\r{received}/{len(image)} bytes", end="", flush=True)
                 # Writes without response can get lost on the way
