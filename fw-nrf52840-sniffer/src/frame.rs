@@ -6,6 +6,8 @@ pub const PAN_ID: u16 = 0x1234;
 
 /// Data frame, PAN ID compression, short dst + src address, frame version 1 (2006)
 const FRAME_CONTROL: u16 = 0x9841;
+/// Frame control bit: the receiver must send an ACK (set by nodes with ACKs on unicast)
+const ACK_REQUEST: u16 = 1 << 5;
 
 const HEADER_LEN: usize = 9;
 
@@ -34,7 +36,7 @@ impl Header {
         let dst = u16::from_le_bytes([h[5], h[6]]);
         let src = u16::from_le_bytes([h[7], h[8]]);
 
-        if fc != FRAME_CONTROL || pan != PAN_ID {
+        if fc & !ACK_REQUEST != FRAME_CONTROL || pan != PAN_ID {
             return None;
         }
         let header = Header {

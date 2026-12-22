@@ -18,20 +18,21 @@ pub const BROADCAST: u16 = 0xFFFF;
 #[derive(Debug)]
 pub struct PayloadTooLong;
 
-/// Writes a data frame from `src` to `dst` into `packet`.
-/// The radio adds the CRC itself, so there is no footer.
+/// Writes a data frame from `src` to `dst` into `packet`. With `ack_request` the
+/// receiver must answer with an ACK frame.
 pub fn write_data(
     packet: &mut Packet,
     seq: u8,
     src: u16,
     dst: u16,
+    ack_request: bool,
     payload: &[u8],
 ) -> Result<(), PayloadTooLong> {
     let frame = Frame {
         header: Header {
             frame_type: FrameType::Data,
             frame_pending: false,
-            ack_request: false,
+            ack_request,
             pan_id_compress: true,
             seq_no_suppress: false,
             ie_present: false,
@@ -45,7 +46,36 @@ pub fn write_data(
         payload,
         footer: [0; 2],
     };
+    write(packet, frame)
+}
 
+/// Writes the ACK for frame `seq` into `packet`: the standard 3-byte ACK frame
+/// (frame control, seq), without addresses.
+pub fn write_ack(packet: &mut Packet, seq: u8) {
+    let frame = Frame {
+        header: Header {
+            frame_type: FrameType::Acknowledgement,
+            frame_pending: false,
+            ack_request: false,
+            pan_id_compress: false,
+            seq_no_suppress: false,
+            ie_present: false,
+            version: FrameVersion::Ieee802154_2003,
+            seq,
+            destination: None,
+            source: None,
+            auxiliary_security_header: None,
+        },
+        content: FrameContent::Acknowledgement,
+        payload: &[],
+        footer: [0; 2],
+    };
+    // 3 bytes always fit
+    let _ = write(packet, frame);
+}
+
+/// Writes `frame` into `packet`. The radio adds the CRC itself, so there is no footer.
+fn write(packet: &mut Packet, frame: Frame) -> Result<(), PayloadTooLong> {
     let mut buf = [0u8; Packet::CAPACITY as usize];
     let mut len = 0;
     buf.write_with(
@@ -58,10 +88,13 @@ pub fn write_data(
     Ok(())
 }
 
-/// Addresses of a received data frame, and where its payload starts
+/// Header fields of a received data frame, and where its payload starts
 pub struct Data {
+    pub seq: u8,
     pub src: u16,
     pub dst: u16,
+    /// The sender waits for an ACK
+    pub ack_request: bool,
     pub payload_start: usize,
 }
 
@@ -79,10 +112,18 @@ pub fn read_data(bytes: &[u8]) -> Option<Data> {
             Some(Address::Short(PanId(PAN_ID), ShortAddress(dst))),
             Some(Address::Short(_, ShortAddress(src))),
         ) => Some(Data {
+            seq: frame.header.seq,
             src,
             dst,
+            ack_request: frame.header.ack_request,
             payload_start: bytes.len() - frame.payload.len(),
         }),
         _ => None,
     }
+}
+
+/// Reads an ACK frame. Returns the sequence number of the frame it acknowledges.
+pub fn read_ack(bytes: &[u8]) -> Option<u8> {
+    let frame: Frame = bytes.read_with(&mut 0, FooterMode::None).ok()?;
+    (frame.header.frame_type == FrameType::Acknowledgement).then_some(frame.header.seq)
 }

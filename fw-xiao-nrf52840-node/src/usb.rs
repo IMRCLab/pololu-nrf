@@ -14,6 +14,8 @@ use embassy_usb::driver::EndpointError;
 use embassy_usb::{Builder, UsbDevice};
 use static_cell::StaticCell;
 
+use crate::radio::BROADCAST;
+
 bind_interrupts!(struct Irqs {
     USBD => embassy_nrf::usb::InterruptHandler<peripherals::USBD>;
     CLOCK_POWER => embassy_nrf::usb::vbus_detect::InterruptHandler;
@@ -26,13 +28,14 @@ const MAX_PACKET: u16 = 64;
 
 pub enum Event {
     /// We sent test frame `n` (`sent`) or dropped it because the channel stayed busy,
-    /// after `attempts` channel checks
+    /// after `attempts` channel checks. `acked`: unicast only, the ACK came back
     Tx {
         src: u16,
         dst: u16,
         n: u32,
         attempts: u8,
         sent: bool,
+        acked: bool,
     },
     /// We received test frame `n`
     Rx { src: u16, dst: u16, n: u32, lqi: u8 },
@@ -94,6 +97,7 @@ async fn forward_task(mut class: CdcAcmClass<'static, UsbDriver>) {
 
 /// Sends every event from `EVENTS` as one line in one USB packet:
 /// `TX src=0x3a7c dst=0xffff n=12 attempts=1 sent` (or `busy`),
+/// `TX src=0x3a7c dst=0x91e0 n=13 attempts=1 sent acked` (unicast, or `noack`),
 /// `RX src=0x3a7c dst=0xffff n=12 lqi=187`.
 async fn forward(class: &mut CdcAcmClass<'static, UsbDriver>) -> Result<(), EndpointError> {
     loop {
@@ -107,11 +111,19 @@ async fn forward(class: &mut CdcAcmClass<'static, UsbDriver>) -> Result<(), Endp
                 n,
                 attempts,
                 sent,
-            } => write!(
-                line,
-                "TX src=0x{src:04x} dst=0x{dst:04x} n={n} attempts={attempts} {}\r\n",
-                if sent { "sent" } else { "busy" }
-            ),
+                acked,
+            } => {
+                let result = match (sent, dst == BROADCAST, acked) {
+                    (false, _, _) => "busy",
+                    (true, true, _) => "sent",
+                    (true, false, true) => "sent acked",
+                    (true, false, false) => "sent noack",
+                };
+                write!(
+                    line,
+                    "TX src=0x{src:04x} dst=0x{dst:04x} n={n} attempts={attempts} {result}\r\n"
+                )
+            }
             Event::Rx { src, dst, n, lqi } => write!(
                 line,
                 "RX src=0x{src:04x} dst=0x{dst:04x} n={n} lqi={lqi}\r\n"
@@ -121,7 +133,7 @@ async fn forward(class: &mut CdcAcmClass<'static, UsbDriver>) -> Result<(), Endp
     }
 }
 
-/// Longest line: "TX src=0xffff dst=0xffff n=4294967295 attempts=1 busy\r\n" (55 bytes).
+/// Longest line: "TX src=0xffff dst=0xfffe n=4294967295 attempts=5 sent noack\r\n" (61 bytes).
 /// Shorter than a USB packet, so each line ends its transfer by itself.
 const LINE_LEN: usize = MAX_PACKET as usize - 1;
 

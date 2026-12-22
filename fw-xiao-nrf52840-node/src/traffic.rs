@@ -48,6 +48,7 @@ pub async fn task(mut node: Node) {
                     n,
                     attempts: result.attempts,
                     sent: result.sent,
+                    acked: result.acked,
                 });
                 n = n.wrapping_add(1);
             }

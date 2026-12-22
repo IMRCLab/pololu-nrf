@@ -1,7 +1,8 @@
 //! IEEE 802.15.4 node on the nRF52840 radio.
 //! Broadcast and unicast with unslotted CSMA-CA (802.15.4 style): wait a random backoff,
 //! check the channel (CCA), send if clear, otherwise back off longer and try again.
-//! No ACKs yet. The radio doesn't listen during the backoff.
+//! Unicast frames ask for an ACK; the sender waits `ACK_WAIT` for it (no resend yet).
+//! Received unicast frames are ACKed. The radio doesn't listen during the backoff.
 
 mod frame;
 
@@ -31,11 +32,17 @@ const MAX_BE: u8 = 5;
 /// Retries after the first busy channel (802.15.4 default `macMaxCSMABackoffs`)
 const MAX_RETRIES: u8 = 4;
 
+/// How long to wait for an ACK after sending. The standard waits 864 µs, our ACKs are
+/// sent by software (with a CCA), so they take a bit longer
+const ACK_WAIT: Duration = Duration::from_millis(2);
+
 pub struct SendResult {
     /// `false` = the channel was busy every time, the frame was not sent
     pub sent: bool,
     /// Number of channel checks (CCA), 1 = sent or given up on the first try
     pub attempts: u8,
+    /// Unicast: the ACK came back. Always `false` for broadcast
+    pub acked: bool,
 }
 
 /// A frame addressed to us (unicast) or to everyone (broadcast)
@@ -102,14 +109,16 @@ impl Node {
         self.unicast(BROADCAST, payload).await
     }
 
-    /// Sends `payload` to node `dst`, with CSMA-CA.
+    /// Sends `payload` to node `dst`, with CSMA-CA, and waits for its ACK.
     pub async fn unicast(
         &mut self,
         dst: u16,
         payload: &[u8],
     ) -> Result<SendResult, PayloadTooLong> {
+        let seq = self.seq;
+        let ack_request = dst != BROADCAST;
         let mut packet = Packet::new();
-        frame::write_data(&mut packet, self.seq, self.address, dst, payload)?;
+        frame::write_data(&mut packet, seq, self.address, dst, ack_request, payload)?;
         self.seq = self.seq.wrapping_add(1);
 
         let mut be = MIN_BE;
@@ -122,9 +131,11 @@ impl Node {
 
             // Err = CCA found the channel busy
             if self.radio.try_send(&mut packet).await.is_ok() {
+                let acked = ack_request && self.wait_for_ack(seq).await;
                 return Ok(SendResult {
                     sent: true,
                     attempts,
+                    acked,
                 });
             }
             be = (be + 1).min(MAX_BE);
@@ -132,12 +143,30 @@ impl Node {
         Ok(SendResult {
             sent: false,
             attempts: 1 + MAX_RETRIES,
+            acked: false,
         })
+    }
+
+    /// Listens for the ACK of frame `seq` for `ACK_WAIT`. Other frames are lost for now.
+    async fn wait_for_ack(&mut self, seq: u8) -> bool {
+        let deadline = Instant::now() + ACK_WAIT;
+        loop {
+            let mut packet = Packet::new();
+            match with_deadline(deadline, self.radio.receive(&mut packet)).await {
+                Err(_) => return false, // deadline passed
+                Ok(Err(_)) => continue, // CRC failed
+                Ok(Ok(())) => {}
+            }
+            if frame::read_ack(&packet) == Some(seq) {
+                return true;
+            }
+        }
     }
 
     /// Waits for the next frame for us (or broadcast) until `deadline`. `None` = deadline
     /// passed. Skips corrupted frames (CRC), frames of other networks and frames for other
-    /// nodes. A frame still arriving at the deadline is lost.
+    /// nodes. Unicast frames for us are ACKed first. A frame still arriving at the deadline
+    /// is lost.
     pub async fn receive(&mut self, deadline: Instant) -> Option<Received> {
         loop {
             let mut packet = Packet::new();
@@ -150,6 +179,12 @@ impl Node {
                 continue;
             };
             if data.dst == self.address || data.dst == BROADCAST {
+                if data.ack_request && data.dst == self.address {
+                    let mut ack = Packet::new();
+                    frame::write_ack(&mut ack, data.seq);
+                    // embassy only sends with a CCA: a busy channel loses the ACK
+                    let _ = self.radio.try_send(&mut ack).await;
+                }
                 return Some(Received {
                     src: data.src,
                     dst: data.dst,
