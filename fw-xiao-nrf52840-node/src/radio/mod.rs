@@ -3,7 +3,8 @@
 //! check the channel (CCA), send if clear, otherwise back off longer and try again.
 //! Unicast frames ask for an ACK; the sender waits `ACK_WAIT` for it and sends the frame
 //! again until it is ACKed or older than `MAX_AGE`. Received unicast frames are ACKed.
-//! The radio doesn't listen during the backoff.
+//! The radio also listens (and ACKs) during the backoff and the ACK wait; frames for us
+//! received there are kept for the next `receive`.
 
 mod frame;
 
@@ -11,7 +12,9 @@ use embassy_nrf::mode::Async;
 use embassy_nrf::radio::ieee802154::{Packet, Radio};
 use embassy_nrf::rng::Rng;
 use embassy_nrf::{Peri, bind_interrupts, pac, peripherals};
-use embassy_time::{Duration, Instant, Timer, with_deadline};
+use embassy_sync::blocking_mutex::raw::NoopRawMutex;
+use embassy_sync::channel::Channel;
+use embassy_time::{Duration, Instant, with_deadline};
 
 pub use frame::BROADCAST;
 use frame::PayloadTooLong;
@@ -40,6 +43,10 @@ const ACK_WAIT: Duration = Duration::from_millis(2);
 /// Freshness limit, counted from the `broadcast`/`unicast` call: after this, the frame is
 /// not sent (again). The data is outdated by then and the next one is on its way
 const MAX_AGE: Duration = Duration::from_millis(20);
+
+/// Frames for us received during a send (in the backoff or the ACK wait), kept for the next
+/// `receive`. Full = frame dropped
+const PENDING_LEN: usize = 4;
 
 pub struct SendResult {
     /// `false` = never sent: the channel was busy every time (or the frame got too old)
@@ -77,6 +84,8 @@ pub struct Node {
     address: u16,
     /// MAC sequence number, +1 per frame sent
     seq: u8,
+    /// Frames for us received during a send, returned first by `receive`
+    pending_rx: Channel<NoopRawMutex, Received, PENDING_LEN>,
 }
 
 impl Node {
@@ -104,6 +113,7 @@ impl Node {
             rng: Rng::new(rng, Irqs),
             address,
             seq: 0,
+            pending_rx: Channel::new(),
         }
     }
 
@@ -169,7 +179,13 @@ impl Node {
             self.rng.fill_bytes(&mut random).await;
             // 2^be divides 256, so the modulo keeps the distribution uniform
             let units = random[0] as u32 % (1 << be);
-            Timer::after(UNIT * units).await;
+            // Listen instead of idling
+            let end = Instant::now() + UNIT * units;
+            while Instant::now() < end {
+                if let Some(packet) = self.listen_until(end).await {
+                    self.keep(packet).await;
+                }
+            }
 
             if Instant::now() >= too_old {
                 return false;
@@ -184,52 +200,74 @@ impl Node {
         false
     }
 
-    /// Listens for the ACK of frame `seq` for `ACK_WAIT`. Other frames are lost for now.
+    /// Listens for the ACK of frame `seq` for `ACK_WAIT`. Other frames for us are kept.
     async fn wait_for_ack(&mut self, seq: u8) -> bool {
         let deadline = Instant::now() + ACK_WAIT;
-        loop {
-            let mut packet = Packet::new();
-            match with_deadline(deadline, self.radio.receive(&mut packet)).await {
-                Err(_) => return false, // deadline passed
-                Ok(Err(_)) => continue, // CRC failed
-                Ok(Ok(())) => {}
-            }
+        while Instant::now() < deadline {
+            let Some(packet) = self.listen_until(deadline).await else {
+                continue;
+            };
             if frame::read_ack(&packet) == Some(seq) {
                 return true;
             }
+            self.keep(packet).await;
+        }
+        false
+    }
+
+    /// Returns the next frame for us (or broadcast): first those received during a send,
+    /// then waits for a new one until `deadline`. `None` = deadline passed.
+    pub async fn receive(&mut self, deadline: Instant) -> Option<Received> {
+        if let Ok(frame) = self.pending_rx.try_receive() {
+            return Some(frame);
+        }
+        while Instant::now() < deadline {
+            let Some(packet) = self.listen_until(deadline).await else {
+                continue;
+            };
+            if let Some(frame) = self.accept(packet).await {
+                return Some(frame);
+            }
+        }
+        None
+    }
+
+    /// Receives one frame until `deadline`. `None` = deadline passed or corrupted (CRC).
+    /// A frame still arriving at the deadline is lost.
+    async fn listen_until(&mut self, deadline: Instant) -> Option<Packet> {
+        let mut packet = Packet::new();
+        match with_deadline(deadline, self.radio.receive(&mut packet)).await {
+            Ok(Ok(())) => Some(packet),
+            _ => None,
         }
     }
 
-    /// Waits for the next frame for us (or broadcast) until `deadline`. `None` = deadline
-    /// passed. Skips corrupted frames (CRC), frames of other networks and frames for other
-    /// nodes. Unicast frames for us are ACKed first. A frame still arriving at the deadline
-    /// is lost.
-    pub async fn receive(&mut self, deadline: Instant) -> Option<Received> {
-        loop {
-            let mut packet = Packet::new();
-            match with_deadline(deadline, self.radio.receive(&mut packet)).await {
-                Err(_) => return None,  // deadline passed
-                Ok(Err(_)) => continue, // CRC failed
-                Ok(Ok(())) => {}
-            }
-            let Some(data) = frame::read_data(&packet) else {
-                continue;
-            };
-            if data.dst == self.address || data.dst == BROADCAST {
-                if data.ack_request && data.dst == self.address {
-                    let mut ack = Packet::new();
-                    frame::write_ack(&mut ack, data.seq);
-                    // embassy only sends with a CCA: a busy channel loses the ACK
-                    let _ = self.radio.try_send(&mut ack).await;
-                }
-                return Some(Received {
-                    src: data.src,
-                    dst: data.dst,
-                    lqi: packet.lqi(),
-                    packet,
-                    payload_start: data.payload_start,
-                });
-            }
+    /// Returns `packet` if it is a data frame of our network for us (or broadcast), and sends
+    /// its ACK if it asks for one. Everything else is skipped.
+    async fn accept(&mut self, packet: Packet) -> Option<Received> {
+        let data = frame::read_data(&packet)?;
+        if data.dst != self.address && data.dst != BROADCAST {
+            return None;
+        }
+        if data.ack_request && data.dst == self.address {
+            let mut ack = Packet::new();
+            frame::write_ack(&mut ack, data.seq);
+            // embassy only sends with a CCA: a busy channel loses the ACK
+            let _ = self.radio.try_send(&mut ack).await;
+        }
+        Some(Received {
+            src: data.src,
+            dst: data.dst,
+            lqi: packet.lqi(),
+            packet,
+            payload_start: data.payload_start,
+        })
+    }
+
+    /// `accept`, and keeps the frame for the next `receive`
+    async fn keep(&mut self, packet: Packet) {
+        if let Some(frame) = self.accept(packet).await {
+            let _ = self.pending_rx.try_send(frame);
         }
     }
 }
