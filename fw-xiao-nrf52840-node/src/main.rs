@@ -3,6 +3,7 @@
 
 mod radio;
 mod traffic;
+mod usb;
 
 use embassy_executor::Spawner;
 use embassy_nrf::config::HfclkSource;
@@ -66,7 +67,7 @@ async fn main(spawner: Spawner) {
     ota_on_reset_button();
 
     let mut config = embassy_nrf::config::Config::default();
-    // The radio needs the external 32 MHz crystal
+    // USB and the radio need the external 32 MHz crystal
     config.hfclk_source = HfclkSource::ExternalXtal;
     let p = embassy_nrf::init(config);
 
@@ -74,7 +75,9 @@ async fn main(spawner: Spawner) {
     #[cfg(feature = "ota-button")]
     spawner.spawn(ota_button_task(Input::new(p.P0_02, Pull::Up)).unwrap());
 
-    spawner.spawn(traffic::task(radio::Node::new(p.RADIO)).unwrap());
+    let node = radio::Node::new(p.RADIO);
+    usb::init(spawner, p.USBD, node.address());
+    spawner.spawn(traffic::task(node).unwrap());
 
     // RGB user LED, active low (High = off)
     let mut leds = [

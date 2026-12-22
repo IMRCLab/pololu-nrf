@@ -57,3 +57,32 @@ pub fn write_data(
     packet.copy_from_slice(&buf[..len]);
     Ok(())
 }
+
+/// Addresses of a received data frame, and where its payload starts
+pub struct Data {
+    pub src: u16,
+    pub dst: u16,
+    pub payload_start: usize,
+}
+
+/// Reads a data frame of our network. `None` = something else (other PAN, other frame type,
+/// long addresses, broken frame).
+pub fn read_data(bytes: &[u8]) -> Option<Data> {
+    let frame: Frame = bytes.read_with(&mut 0, FooterMode::None).ok()?;
+    match (
+        frame.header.frame_type,
+        frame.header.destination,
+        frame.header.source,
+    ) {
+        (
+            FrameType::Data,
+            Some(Address::Short(PanId(PAN_ID), ShortAddress(dst))),
+            Some(Address::Short(_, ShortAddress(src))),
+        ) => Some(Data {
+            src,
+            dst,
+            payload_start: bytes.len() - frame.payload.len(),
+        }),
+        _ => None,
+    }
+}
