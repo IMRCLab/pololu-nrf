@@ -82,11 +82,12 @@ def find_dongles():
     return dongles
 
 
-def read_port(port, device, start, rows):
+def read_port(port, device, start, rows, stop):
+    """Reads lines from one dongle into `rows` until `stop` is set (within the read timeout)."""
     with serial.Serial(port, timeout=1) as ser:
         opened = time.monotonic()
         pending = b""  # incomplete last line
-        while True:
+        while not stop.is_set():
             # Read everything that is waiting at once: readline() reads byte by byte
             # and can't keep up with a few hundred lines/s
             pending += ser.read(ser.in_waiting or 1)
@@ -113,8 +114,13 @@ def main():
 
     start = time.monotonic()
     rows = queue.Queue()
-    for port, device in dongles:
-        threading.Thread(target=read_port, args=(port, device, start, rows), daemon=True).start()
+    stop = threading.Event()
+    threads = [
+        threading.Thread(target=read_port, args=(port, device, start, rows, stop), daemon=True)
+        for port, device in dongles
+    ]
+    for thread in threads:
+        thread.start()
 
     count = 0
     last_print = 0.0
@@ -134,6 +140,11 @@ def main():
                     last_print = time.monotonic()
         except KeyboardInterrupt:
             pass
+    # Stop the readers and close the ports before exiting: Python can hang at exit
+    # while daemon threads are still inside a serial read
+    stop.set()
+    for thread in threads:
+        thread.join()
     print(f"\nwrote {args.out}")
 
 
