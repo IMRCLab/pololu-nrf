@@ -75,7 +75,7 @@ async fn main(spawner: Spawner) {
     #[cfg(feature = "ota-button")]
     spawner.spawn(ota_button_task(Input::new(p.P0_02, Pull::Up)).unwrap());
 
-    let node = radio::Node::new(p.RADIO);
+    let node = radio::Node::new(p.RADIO, p.RNG);
     usb::init(spawner, p.USBD, node.address());
     spawner.spawn(traffic::task(node).unwrap());
 

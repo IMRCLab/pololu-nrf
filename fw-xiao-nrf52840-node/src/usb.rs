@@ -25,11 +25,13 @@ type UsbDriver = Driver<'static, HardwareVbusDetect>;
 const MAX_PACKET: u16 = 64;
 
 pub enum Event {
-    /// We sent test frame `n` (`sent`) or dropped it because the channel was busy
+    /// We sent test frame `n` (`sent`) or dropped it because the channel stayed busy,
+    /// after `attempts` channel checks
     Tx {
         src: u16,
         dst: u16,
         n: u32,
+        attempts: u8,
         sent: bool,
     },
     /// We received test frame `n`
@@ -99,9 +101,15 @@ async fn forward(class: &mut CdcAcmClass<'static, UsbDriver>) -> Result<(), Endp
         let mut line = Line::new();
         // Fits by construction (see `LINE_LEN`), so writing can't fail
         let _ = match event {
-            Event::Tx { src, dst, n, sent } => write!(
+            Event::Tx {
+                src,
+                dst,
+                n,
+                attempts,
+                sent,
+            } => write!(
                 line,
-                "TX src=0x{src:04x} dst=0x{dst:04x} n={n} attempts=1 {}\r\n",
+                "TX src=0x{src:04x} dst=0x{dst:04x} n={n} attempts={attempts} {}\r\n",
                 if sent { "sent" } else { "busy" }
             ),
             Event::Rx { src, dst, n, lqi } => write!(

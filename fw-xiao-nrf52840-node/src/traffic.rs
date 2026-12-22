@@ -41,12 +41,13 @@ pub async fn task(mut node: Node) {
                     _ => (BROADCAST, node.broadcast(&payload).await),
                 };
                 // 4 bytes always fit
-                let Ok(sent) = result else { continue };
+                let Ok(result) = result else { continue };
                 let _ = EVENTS.try_send(Event::Tx {
                     src: node.address(),
                     dst,
                     n,
-                    sent,
+                    attempts: result.attempts,
+                    sent: result.sent,
                 });
                 n = n.wrapping_add(1);
             }
