@@ -8,7 +8,8 @@ Rows:
   TX     a node sent a test frame (sent=1) or dropped it, channel busy (sent=0);
          unicast: on air `tries` times, acked=1 if the ACK came back, 0 if not
   RX     a node received a test frame addressed to it (unicast or broadcast)
-  SNIFF  the sniffer saw a test frame
+  SNIFF  the sniffer saw a test frame (seq = its sequence number)
+  ACK    the sniffer saw an ACK for the frame with sequence number `seq`
 """
 
 import argparse
@@ -25,7 +26,7 @@ USB_ID = (0x1209, 0x0001)
 # Right after the port opens, a dongle sends the events it queued while no program was
 # connected: old frames with wrong timestamps. Everything in this time is dropped
 STALE_S = 0.1
-FIELDS = ["time", "device", "event", "src", "dst", "n", "attempts", "sent", "tries", "acked", "lqi"]
+FIELDS = ["time", "device", "event", "src", "dst", "n", "seq", "attempts", "sent", "tries", "acked", "lqi"]
 
 # Node:    TX src=0x3a7c dst=0xffff n=12 attempts=1 sent
 #          TX src=0x3a7c dst=0x91e0 n=13 attempts=2 sent tries=2 acked   (unicast, or noack)
@@ -36,11 +37,13 @@ NODE_LINE = re.compile(
     r"(?: tries=(?P<tries>\d+) (?P<ack>acked|noack))?)?"
     r"(?: lqi=(?P<lqi>\d+))?"
 )
-# Sniffer: lqi=187 seq=12 dst=0xffff src=0x3a7c payload=0c000000
+# Sniffer: DATA lqi=187 seq=12 dst=0x91e0 src=0x3a7c ackreq payload=0c000000  (ackreq optional)
+#          ACK lqi=187 seq=12
 SNIFFER_LINE = re.compile(
-    r"lqi=(?P<lqi>\d+) seq=\d+ dst=0x(?P<dst>[0-9a-f]{4}) src=0x(?P<src>[0-9a-f]{4})"
-    r" payload=(?P<payload>[0-9a-f]*)"
+    r"DATA lqi=(?P<lqi>\d+) seq=(?P<seq>\d+) dst=0x(?P<dst>[0-9a-f]{4}) src=0x(?P<src>[0-9a-f]{4})"
+    r"(?: ackreq)? payload=(?P<payload>[0-9a-f]*)"
 )
+ACK_LINE = re.compile(r"ACK lqi=(?P<lqi>\d+) seq=(?P<seq>\d+)")
 
 
 def parse(line):
@@ -52,6 +55,7 @@ def parse(line):
             "src": m["src"],
             "dst": m["dst"],
             "n": int(m["n"]),
+            "seq": "",
             "attempts": m["attempts"] or "",
             "sent": "" if result is None else int(result == "sent"),
             "tries": m["tries"] or "",
@@ -65,12 +69,16 @@ def parse(line):
             "src": m["src"],
             "dst": m["dst"],
             "n": int.from_bytes(bytes.fromhex(m["payload"][:8]), "little"),
+            "seq": int(m["seq"]),
             "attempts": "",
             "sent": "",
             "tries": "",
             "acked": "",
             "lqi": m["lqi"],
         }
+    if m := ACK_LINE.fullmatch(line):
+        empty = dict.fromkeys(["src", "dst", "n", "attempts", "sent", "tries", "acked"], "")
+        return {"event": "ACK", **empty, "seq": int(m["seq"]), "lqi": m["lqi"]}
     return None
 
 

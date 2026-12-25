@@ -12,9 +12,7 @@ use static_cell::StaticCell;
 use core::fmt::Write;
 use embassy_nrf::radio::ieee802154::Packet;
 
-#[cfg(feature = "rx")]
-use crate::frame;
-use crate::frame::Header;
+use crate::frame::{self, Kind};
 use crate::radio::FRAMES;
 
 bind_interrupts!(struct Irqs {
@@ -73,9 +71,10 @@ async fn forward_task(mut class: CdcAcmClass<'static, UsbDriver>) {
     }
 }
 
-/// Sends every frame from `FRAMES` as one text line. Our frames:
-/// `lqi=187 seq=12 dst=0xffff src=0x0001 payload=...\r\n`
-/// (`lqi=` only in `rx` builds: sent frames have no LQI). Foreign frames: one short notice.
+/// Sends every frame from `FRAMES` as one text line:
+/// `DATA lqi=187 seq=12 dst=0x91e0 src=0x3a7c ackreq payload=0c000000` (our data frames,
+/// `ackreq` = the sender waits for an ACK), `ACK lqi=187 seq=12`, and one short notice for
+/// foreign frames. `lqi=` only in `rx` builds: sent frames have no LQI.
 async fn forward(class: &mut CdcAcmClass<'static, UsbDriver>) -> Result<(), EndpointError> {
     let mut batch = [0u8; BATCH_LEN];
     loop {
@@ -108,39 +107,45 @@ async fn forward(class: &mut CdcAcmClass<'static, UsbDriver>) -> Result<(), Endp
 }
 
 fn format_frame(packet: &Packet, line: &mut Line) {
-    // Fits by construction (see `Line`), so writing can't fail
-    match Header::parse(packet) {
-        Some((header, payload)) => {
+    #[cfg(feature = "rx")]
+    let lqi = packet.lqi();
+    // Fits by construction (see `LINE_LEN`), so writing can't fail
+    let _ = match frame::read(packet) {
+        Kind::Data {
+            seq,
+            dst,
+            src,
+            ack_request,
+            payload,
+        } => {
+            let _ = line.write_str("DATA ");
             #[cfg(feature = "rx")]
-            let _ = write!(line, "lqi={} ", packet.lqi());
-            let _ = write!(
-                line,
-                "seq={} dst=0x{:04x} src=0x{:04x} payload=",
-                header.seq, header.dst, header.src
-            );
+            let _ = write!(line, "lqi={lqi} ");
+            let _ = write!(line, "seq={seq} dst=0x{dst:04x} src=0x{src:04x} ");
+            if ack_request {
+                let _ = line.write_str("ackreq ");
+            }
+            let _ = line.write_str("payload=");
             for byte in payload {
                 let _ = write!(line, "{byte:02x}");
             }
+            Ok(())
         }
-        #[cfg(feature = "rx")]
-        None => match frame::pan_id(packet) {
-            Some(pan) => {
-                let _ = write!(line, "frame on PAN 0x{pan:04x} detected");
-            }
-            None => {
-                let _ = line.write_str("frame without PAN detected");
-            }
-        },
-        // tx only queues frames it built itself
-        #[cfg(feature = "tx")]
-        None => {}
-    }
+        Kind::Ack { seq } => {
+            let _ = line.write_str("ACK ");
+            #[cfg(feature = "rx")]
+            let _ = write!(line, "lqi={lqi} ");
+            write!(line, "seq={seq}")
+        }
+        Kind::Foreign { pan: Some(pan) } => write!(line, "frame on PAN 0x{pan:04x} detected"),
+        Kind::Foreign { pan: None } => line.write_str("frame without PAN detected"),
+    };
     let _ = line.write_str("\r\n");
 }
 
-/// Longest line: "lqi=255 seq=255 dst=0xffff src=0xffff payload=" (46)
-/// + 116 payload bytes in hex (232) + "\r\n" (2) = 280.
-const LINE_LEN: usize = 280;
+/// Longest line: "DATA lqi=255 seq=255 dst=0xffff src=0xffff ackreq payload=" (58)
+/// + 116 payload bytes in hex (232) + "\r\n" (2) = 292.
+const LINE_LEN: usize = 292;
 
 /// Bytes sent in one USB transfer (at least one full line). One packet per line
 /// only gets ~380 lines/s to the host, so all queued lines are packed together.

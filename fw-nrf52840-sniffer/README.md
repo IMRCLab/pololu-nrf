@@ -100,6 +100,8 @@ minicom -D /dev/ttyACM0
 
 Every frame is printed as one line:
 
-- `rx`, frame on our PAN: `lqi=187 seq=12 dst=0xffff src=0x0001 payload=abcd`
+- `rx`, data frame on our PAN: `DATA lqi=187 seq=12 dst=0x91e0 src=0x3a7c ackreq payload=abcd`
+  (`ackreq`: the sender waits for an ACK)
+- `rx`, ACK: `ACK lqi=187 seq=12` (for the frame with that sequence number; ACKs have no addresses)
 - `rx`, frame from another network: `frame on PAN 0x1a2b detected`
-- `tx`, every sent frame: `seq=12 dst=0xffff src=0x0001 payload=abcd`
+- `tx`, every sent frame: `DATA seq=12 dst=0xffff src=0x0001 payload=abcd`

@@ -56,7 +56,7 @@ const PAYLOAD: &[u8] = &[0xAB, 0xCD];
 #[cfg(feature = "tx")]
 #[embassy_executor::task]
 async fn transmitter_task(mut radio: Radio<'static>) {
-    use crate::frame::Header;
+    use crate::frame;
     use embassy_time::{Duration, Ticker};
 
     let mut ticker = Ticker::every(Duration::from_millis(100));
@@ -64,19 +64,9 @@ async fn transmitter_task(mut radio: Radio<'static>) {
     loop {
         ticker.next().await;
 
-        let header = Header {
-            seq,
-            dst: DST_ADDR,
-            src: SRC_ADDR,
-        };
-        let header = header.to_bytes();
-
-        // | header | payload |
         let mut packet = Packet::new();
-        packet.set_len((header.len() + PAYLOAD.len()) as u8);
-        let (head, payload) = packet.split_at_mut(header.len());
-        head.copy_from_slice(&header);
-        payload.copy_from_slice(PAYLOAD);
+        // 2 bytes always fit
+        frame::write_data(&mut packet, seq, SRC_ADDR, DST_ADDR, PAYLOAD);
         // Err = channel busy (CCA): skip this one, try again next tick
         if radio.try_send(&mut packet).await.is_ok() {
             let _ = FRAMES.try_send(packet);
