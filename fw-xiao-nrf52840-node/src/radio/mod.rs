@@ -2,7 +2,8 @@
 //! Broadcast and unicast with unslotted CSMA-CA (802.15.4 style): wait a random backoff,
 //! check the channel (CCA), send if clear, otherwise back off longer and try again.
 //! Unicast frames ask for an ACK; the sender waits `ACK_WAIT` for it and sends the frame
-//! again until it is ACKed or older than `MAX_AGE`. Received unicast frames are ACKed.
+//! again until it is ACKed or older than `MAX_AGE`. Received unicast frames are ACKed,
+//! resends of a frame we already have are ACKed again but dropped.
 //! The radio also listens (and ACKs) during the backoff and the ACK wait; frames for us
 //! received there are kept for the next `receive`.
 
@@ -48,6 +49,9 @@ const MAX_AGE: Duration = Duration::from_millis(20);
 /// `receive`. Full = frame dropped
 const PENDING_LEN: usize = 4;
 
+/// Number of senders whose last sequence number is kept, to drop resent frames
+const RECENT_LEN: usize = 8;
+
 pub struct SendResult {
     /// `false` = never sent: the channel was busy every time (or the frame got too old)
     pub sent: bool,
@@ -86,6 +90,8 @@ pub struct Node {
     seq: u8,
     /// Frames for us received during a send, returned first by `receive`
     pending_rx: Channel<NoopRawMutex, Received, PENDING_LEN>,
+    /// To drop resends of frames we already have
+    recent: Recent,
 }
 
 impl Node {
@@ -114,6 +120,7 @@ impl Node {
             address,
             seq: 0,
             pending_rx: Channel::new(),
+            recent: Recent::new(),
         }
     }
 
@@ -243,7 +250,8 @@ impl Node {
     }
 
     /// Returns `packet` if it is a data frame of our network for us (or broadcast), and sends
-    /// its ACK if it asks for one. Everything else is skipped.
+    /// its ACK if it asks for one. Everything else is skipped, as are resends of a frame we
+    /// already have (their ACK got lost, so they are ACKed again).
     async fn accept(&mut self, packet: Packet) -> Option<Received> {
         let data = frame::read_data(&packet)?;
         if data.dst != self.address && data.dst != BROADCAST {
@@ -254,6 +262,9 @@ impl Node {
             frame::write_ack(&mut ack, data.seq);
             // embassy only sends with a CCA: a busy channel loses the ACK
             let _ = self.radio.try_send(&mut ack).await;
+            if self.recent.is_repeat(data.src, data.seq) {
+                return None;
+            }
         }
         Some(Received {
             src: data.src,
@@ -269,5 +280,37 @@ impl Node {
         if let Some(frame) = self.accept(packet).await {
             let _ = self.pending_rx.try_send(frame);
         }
+    }
+}
+
+/// Last sequence number per sender. A sender only resends its latest frame, so a frame with
+/// the same sequence number as the last one from that sender is a resend.
+struct Recent {
+    senders: [Option<(u16, u8)>; RECENT_LEN],
+    /// Entry to overwrite when a new sender doesn't fit anymore
+    next: usize,
+}
+
+impl Recent {
+    fn new() -> Self {
+        Self {
+            senders: [None; RECENT_LEN],
+            next: 0,
+        }
+    }
+
+    /// `true` if `seq` is the last sequence number seen from `src` (a resend).
+    /// Otherwise remembers it as the new last one.
+    fn is_repeat(&mut self, src: u16, seq: u8) -> bool {
+        for (sender, last_seq) in self.senders.iter_mut().flatten() {
+            if *sender == src {
+                let repeat = *last_seq == seq;
+                *last_seq = seq;
+                return repeat;
+            }
+        }
+        self.senders[self.next] = Some((src, seq));
+        self.next = (self.next + 1) % RECENT_LEN;
+        false
     }
 }

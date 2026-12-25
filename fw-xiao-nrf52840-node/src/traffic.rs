@@ -40,7 +40,6 @@ pub async fn task(mut node: Node) {
                     Some(peer) if n % 2 == 1 => (peer, node.unicast(peer, &payload).await),
                     _ => (BROADCAST, node.broadcast(&payload).await),
                 };
-                // 4 bytes always fit
                 let Ok(result) = result else { continue };
                 let _ = EVENTS.try_send(Event::Tx {
                     src: node.address(),
