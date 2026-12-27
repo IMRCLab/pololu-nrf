@@ -105,3 +105,4 @@ Every frame is printed as one line:
 - `rx`, ACK: `ACK lqi=187 seq=12` (for the frame with that sequence number; ACKs have no addresses)
 - `rx`, frame from another network: `frame on PAN 0x1a2b detected`
 - `tx`, every sent frame: `DATA seq=12 dst=0xffff src=0x0001 payload=abcd`
+- `DROPPED 3`: that many frames were lost since the last line because the USB queue was full

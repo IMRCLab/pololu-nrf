@@ -10,10 +10,11 @@ use embassy_usb::{Builder, UsbDevice};
 use static_cell::StaticCell;
 
 use core::fmt::Write;
+use core::sync::atomic::Ordering;
 use embassy_nrf::radio::ieee802154::Packet;
 
 use crate::frame::{self, Kind};
-use crate::radio::FRAMES;
+use crate::radio::{DROPPED, FRAMES};
 
 bind_interrupts!(struct Irqs {
     USBD => embassy_nrf::usb::InterruptHandler<peripherals::USBD>;
@@ -75,12 +76,20 @@ async fn forward_task(mut class: CdcAcmClass<'static, UsbDriver>) {
 /// `DATA lqi=187 seq=12 dst=0x91e0 src=0x3a7c ackreq payload=0c000000` (our data frames,
 /// `ackreq` = the sender waits for an ACK), `ACK lqi=187 seq=12`, and one short notice for
 /// foreign frames. `lqi=` only in `rx` builds: sent frames have no LQI.
+/// `DROPPED 3` = that many frames were lost since the last line because the queue was full.
 async fn forward(class: &mut CdcAcmClass<'static, UsbDriver>) -> Result<(), EndpointError> {
     let mut batch = [0u8; BATCH_LEN];
     loop {
         // Wait for one frame, then add all queued frames whose lines fit
         let mut packet = FRAMES.receive().await;
         let mut len = 0;
+        let dropped = DROPPED.swap(0, Ordering::Relaxed);
+        if dropped > 0 {
+            let mut line = Line::new();
+            let _ = write!(line, "DROPPED {dropped}\r\n");
+            batch[..line.len].copy_from_slice(line.as_bytes());
+            len = line.len;
+        }
         loop {
             let mut line = Line::new();
             format_frame(&packet, &mut line);
@@ -147,9 +156,10 @@ fn format_frame(packet: &Packet, line: &mut Line) {
 /// + 116 payload bytes in hex (232) + "\r\n" (2) = 292.
 const LINE_LEN: usize = 292;
 
-/// Bytes sent in one USB transfer (at least one full line). One packet per line
-/// only gets ~380 lines/s to the host, so all queued lines are packed together.
-const BATCH_LEN: usize = 8 * MAX_PACKET as usize;
+/// Bytes sent in one USB transfer (at least one full line). One transfer per line can't keep
+/// up with a busy channel (the host polls the port only so often), so all queued lines
+/// are packed together: ~13 of the longest lines per transfer.
+const BATCH_LEN: usize = 64 * MAX_PACKET as usize;
 
 /// Fixed-size text buffer
 struct Line {

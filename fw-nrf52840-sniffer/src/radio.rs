@@ -2,6 +2,8 @@
 //! `rx`: puts every correctly received frame into `FRAMES`.
 //! `tx`: sends a test frame every 100 ms.
 
+use core::sync::atomic::{AtomicU32, Ordering};
+
 use embassy_executor::Spawner;
 use embassy_nrf::radio::ieee802154::{Packet, Radio};
 use embassy_nrf::{Peri, bind_interrupts, peripherals};
@@ -15,8 +17,19 @@ bind_interrupts!(struct Irqs {
 /// 802.15.4 channel to use (11..=26)
 const CHANNEL: u8 = 25;
 
-/// Frames to report over USB (`rx`: received, `tx`: sent). Full queue = frame dropped.
-pub static FRAMES: Channel<CriticalSectionRawMutex, Packet, 8> = Channel::new();
+/// Frames to report over USB (`rx`: received, `tx`: sent). Deep enough to cover a few ms of
+/// USB delay at full load
+pub static FRAMES: Channel<CriticalSectionRawMutex, Packet, 64> = Channel::new();
+
+/// Frames dropped because `FRAMES` was full, not yet reported over USB
+pub static DROPPED: AtomicU32 = AtomicU32::new(0);
+
+/// Queues `packet` for USB. Never waits, so the radio keeps going.
+fn report(packet: Packet) {
+    if FRAMES.try_send(packet).is_err() {
+        DROPPED.fetch_add(1, Ordering::Relaxed);
+    }
+}
 
 /// Sets up the radio and spawns the task for the selected role.
 /// Requires the HFCLK to run from the external crystal (see `main`).
@@ -37,8 +50,7 @@ async fn listener_task(mut radio: Radio<'static>) {
         let mut packet = Packet::new();
         // Err = CRC failed: frame was corrupted on air, drop it
         if radio.receive(&mut packet).await.is_ok() {
-            // Never wait here, so the radio is listening again right away
-            let _ = FRAMES.try_send(packet);
+            report(packet);
         }
     }
 }
@@ -69,7 +81,7 @@ async fn transmitter_task(mut radio: Radio<'static>) {
         frame::write_data(&mut packet, seq, SRC_ADDR, DST_ADDR, PAYLOAD);
         // Err = channel busy (CCA): skip this one, try again next tick
         if radio.try_send(&mut packet).await.is_ok() {
-            let _ = FRAMES.try_send(packet);
+            report(packet);
         }
 
         seq = seq.wrapping_add(1);

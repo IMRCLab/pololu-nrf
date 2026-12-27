@@ -5,11 +5,12 @@ Finds the dongles by their USB ID (0x1209:0x0001), reads all of them at the same
 time and writes one row per frame event. Stop with Ctrl+C (or use --duration).
 
 Rows:
-  TX     a node sent a test frame (sent=1) or dropped it, channel busy (sent=0);
-         unicast: on air `tries` times, acked=1 if the ACK came back, 0 if not
-  RX     a node received a test frame addressed to it (unicast or broadcast)
-  SNIFF  the sniffer saw a test frame (seq = its sequence number)
-  ACK    the sniffer saw an ACK for the frame with sequence number `seq`
+  TX       a node sent a test frame (sent=1) or dropped it, channel busy (sent=0);
+           unicast: on air `tries` times, acked=1 if the ACK came back, 0 if not
+  RX       a node received a test frame addressed to it (unicast or broadcast)
+  SNIFF    the sniffer saw a test frame (seq = its sequence number)
+  ACK      the sniffer saw an ACK for the frame with sequence number `seq`
+  DROPPED  the sniffer lost `n` frames (its USB queue was full)
 """
 
 import argparse
@@ -39,11 +40,13 @@ NODE_LINE = re.compile(
 )
 # Sniffer: DATA lqi=187 seq=12 dst=0x91e0 src=0x3a7c ackreq payload=0c000000  (ackreq optional)
 #          ACK lqi=187 seq=12
+#          DROPPED 3
 SNIFFER_LINE = re.compile(
     r"DATA lqi=(?P<lqi>\d+) seq=(?P<seq>\d+) dst=0x(?P<dst>[0-9a-f]{4}) src=0x(?P<src>[0-9a-f]{4})"
     r"(?: ackreq)? payload=(?P<payload>[0-9a-f]*)"
 )
 ACK_LINE = re.compile(r"ACK lqi=(?P<lqi>\d+) seq=(?P<seq>\d+)")
+DROPPED_LINE = re.compile(r"DROPPED (?P<n>\d+)")
 
 
 def parse(line):
@@ -79,6 +82,9 @@ def parse(line):
     if m := ACK_LINE.fullmatch(line):
         empty = dict.fromkeys(["src", "dst", "n", "attempts", "sent", "tries", "acked"], "")
         return {"event": "ACK", **empty, "seq": int(m["seq"]), "lqi": m["lqi"]}
+    if m := DROPPED_LINE.fullmatch(line):
+        empty = dict.fromkeys(["src", "dst", "seq", "attempts", "sent", "tries", "acked", "lqi"], "")
+        return {"event": "DROPPED", **empty, "n": int(m["n"])}
     return None
 
 
