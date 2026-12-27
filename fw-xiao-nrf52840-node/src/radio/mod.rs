@@ -9,6 +9,8 @@
 
 mod frame;
 
+use core::pin::pin;
+
 use embassy_nrf::mode::Async;
 use embassy_nrf::radio::ieee802154::{Packet, Radio};
 use embassy_nrf::rng::Rng;
@@ -50,7 +52,10 @@ const MAX_AGE: Duration = Duration::from_millis(20);
 const PENDING_LEN: usize = 4;
 
 /// Number of senders whose last sequence number is kept, to drop resent frames
-const RECENT_LEN: usize = 8;
+const RECENT_LEN: usize = 9;
+
+/// Longest frame on air: 6 bytes PHY header + 127 bytes, 32 µs per byte
+const MAX_FRAME: Duration = Duration::from_micros(133 * 32);
 
 pub struct SendResult {
     /// `false` = never sent: the channel was busy every time (or the frame got too old)
@@ -239,14 +244,24 @@ impl Node {
         None
     }
 
-    /// Receives one frame until `deadline`. `None` = deadline passed or corrupted (CRC).
-    /// A frame still arriving at the deadline is lost.
+    /// Receives one frame until `deadline`. A frame that started before the deadline is
+    /// received to its end. `None` = deadline passed or corrupted (CRC).
     async fn listen_until(&mut self, deadline: Instant) -> Option<Packet> {
         let mut packet = Packet::new();
-        match with_deadline(deadline, self.radio.receive(&mut packet)).await {
-            Ok(Ok(())) => Some(packet),
-            _ => None,
-        }
+        // Set by the radio when it detects the start of a frame
+        pac::RADIO.events_framestart().write_value(0);
+        let received = {
+            let mut rx = pin!(self.radio.receive(&mut packet));
+            match with_deadline(deadline, rx.as_mut()).await {
+                Ok(result) => result.is_ok(),
+                Err(_) if pac::RADIO.events_framestart().read() != 0 => {
+                    let end = deadline + MAX_FRAME;
+                    matches!(with_deadline(end, rx).await, Ok(Ok(())))
+                }
+                Err(_) => false,
+            }
+        };
+        received.then_some(packet)
     }
 
     /// Returns `packet` if it is a data frame of our network for us (or broadcast), and sends
