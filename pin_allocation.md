@@ -40,25 +40,25 @@ Shared pins are read by briefly disabling the output driver; see [fw-rp2040/READ
 | XIAO Pin | Function |
 |---|---|
 | D0 | SD Card SPI CS |
-| D1 | ToF SPI1 CS |
+| D1 | ToF SPI CS |
 | D2 | - |
 | D3 | - |
 | D4 | - |
 | D5 | - |
 | D6 | UART TX |
 | D7 | UART RX |
-| D8 | SD Card SPI_SCK |
-| D9 | SD Card SPI_MISO |
-| D10 | SD Card SPI_MOSI |
+| D8 | ToF SPI_SCK |
+| D9 | ToF SPI_MISO |
+| D10 | ToF SPI_MOSI |
 | D11 | - |
 | D12 | - |
 | D13 | - |
 | D14 | - |
 | D15 | - |
 | D16 | - |
-| D17 | ToF SCK1 |
-| D18 | ToF MISO1 |
-| D19 | ToF MOSI1 |
+| D17 | - |
+| D18 | - |
+| D19 | - |
 | ADC_BAT | - |
 | Reset | - |
 | RF Switch Port Select | - |
